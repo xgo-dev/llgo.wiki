@@ -9,6 +9,8 @@
 | unsigned long long | uint64 | |
 | float | float32 | |
 | double | float64 | |
+| complex float | complex64 |
+| complex double | complex128 |
 | void* | c.Pointer | |
 | T* | *T | |
 
