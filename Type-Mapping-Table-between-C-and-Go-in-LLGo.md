@@ -13,6 +13,9 @@
 | complex double | complex128 |
 | void* | c.Pointer | |
 | T* | *T | |
+| T[] (in parameter) | *T |  |
+| T[N] (in parameter) | *T | fake array |
+| T[N] (in struct) | [N]T | array |
 | struct | struct | |
 
 
