@@ -19,7 +19,7 @@
 | T[] (in parameter) | *T |  |
 | T[N] (in parameter) | *T | fake array |
 | T[N] (in struct) | [N]T | array |
-| func ptr (in parameter) | func | LLGo knows that `func ptr` in C function parameters is `func ptr` rather than `closure` |
+| func ptr (in parameter) | func | LLGo knows `func ptr` in C function parameters is `func ptr` not `closure` |
 | func ptr (in struct) | c.Pointer | C `func ptr` not Go `func()` |
 | struct | struct | |
 
