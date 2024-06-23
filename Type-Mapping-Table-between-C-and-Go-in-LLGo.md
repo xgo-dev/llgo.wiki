@@ -1,9 +1,12 @@
 | C type | Go Type | Note |
 | ---- | ---- | ---- |
 | char | c.Char | |
+| short | int16 | |
 | int | c.Int | |
 | long | c.Long | |
 | long long | int64 | |
+| unsigned char | uint8 | |
+| unsigned short | uint16 | |
 | unsigned int | c.Uint | |
 | unsigned long | c.Ulong | |
 | unsigned long long | uint64 | |
@@ -17,5 +20,3 @@
 | T[N] (in parameter) | *T | fake array |
 | T[N] (in struct) | [N]T | array |
 | struct | struct | |
-
-
