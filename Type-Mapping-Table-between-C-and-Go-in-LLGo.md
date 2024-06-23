@@ -3,12 +3,12 @@
 | char | c.Char | |
 | short | int16 | |
 | int | c.Int | |
-| long | c.Long | |
+| long | int32 | |
 | long long | int64 | |
 | unsigned char | uint8 | |
 | unsigned short | uint16 | |
 | unsigned int | c.Uint | |
-| unsigned long | c.Ulong | |
+| unsigned long | uint32 | |
 | unsigned long long | uint64 | |
 | float | float32 | |
 | double | float64 | |
