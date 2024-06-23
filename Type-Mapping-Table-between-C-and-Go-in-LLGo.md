@@ -13,5 +13,6 @@
 | complex double | complex128 |
 | void* | c.Pointer | |
 | T* | *T | |
+| struct | struct | |
 
 
