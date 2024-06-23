@@ -19,4 +19,6 @@
 | T[] (in parameter) | *T |  |
 | T[N] (in parameter) | *T | fake array |
 | T[N] (in struct) | [N]T | array |
+| func ptr | c.Pointer | C `func ptr` not Go `func()` |
 | struct | struct | |
+
