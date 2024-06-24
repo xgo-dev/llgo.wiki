@@ -1,1 +1,1 @@
-Welcome to the llgo wiki!
+* [Type Mapping Table between C and Go in LLGo](Type-Mapping-Table-between-C-and-Go-in-LLGo)
