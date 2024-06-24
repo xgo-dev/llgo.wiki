@@ -3,15 +3,15 @@
 | char | c.Char | |
 | short | int16 | |
 | int | c.Int | |
-| long | int32 | |
+| long | int32 | c.Long |
 | long long | int64 | |
 | unsigned char | uint8 | |
 | unsigned short | uint16 | |
 | unsigned int | c.Uint | |
-| unsigned long | uint32 | |
+| unsigned long | uint32 | c.Ulong |
 | unsigned long long | uint64 | |
-| float | float32 | |
-| double | float64 | |
+| float | float32 | c.Float |
+| double | float64 | c.Double |
 | complex float | complex64 |
 | complex double | complex128 |
 | void* | c.Pointer | |
