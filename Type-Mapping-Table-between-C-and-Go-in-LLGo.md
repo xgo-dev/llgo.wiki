@@ -10,6 +10,8 @@
 | unsigned int | c.Uint | |
 | unsigned long | uint32 | c.Ulong |
 | unsigned long long | uint64 | |
+| size_t | uintptr | |
+| sssize_t | int | |
 | float | float32 | c.Float |
 | double | float64 | c.Double |
 | complex float | complex64 |
