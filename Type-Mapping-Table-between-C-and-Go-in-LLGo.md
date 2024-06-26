@@ -3,13 +3,13 @@
 | char | c.Char | |
 | short | int16 | |
 | int | c.Int | |
-| long | int32 | c.Long |
-| long long | int64 | |
+| long | c.Long | |
+| long long | int64 | c.LongLong |
 | unsigned char | uint8 | |
 | unsigned short | uint16 | |
 | unsigned int | c.Uint | |
-| unsigned long | uint32 | c.Ulong |
-| unsigned long long | uint64 | |
+| unsigned long | c.Ulong | |
+| unsigned long long | uint64 | c.UlongLong |
 | size_t | uintptr | |
 | sssize_t | int | |
 | float | float32 | c.Float |
