@@ -29,6 +29,14 @@ const LLGoFiles = "_wrap/emval.cpp"
 - **`LLGoFiles`** lists the C/C++ source files to compile as part of this package. A single string names one file; multiple files use a semicolon-separated string or a parallel list.
 - Paths are relative to the Go package's directory.
 
+For example, a package that needs two native files compiles both by listing them separated by `;`:
+
+```go
+package embind
+
+const LLGoFiles = "_wrap/emval.cpp;_wrap/emval_helpers.cpp"
+```
+
 This is a plain constant declaration — no new Go syntax is introduced. The LLGo compiler recognizes the identifier `LLGoFiles` the same way it already recognizes other package-level LLGo directives, by name, at the package level.
 
 Because `LLGoFiles` is an ordinary Go constant, it composes naturally with Go's build-tag mechanism. Platform- or condition-specific native sources are expressed the normal Go way — a filename suffix like `_linux.go`/`_darwin.go` or an explicit `//go:build` constraint — with a different `LLGoFiles` value declared in each variant:
