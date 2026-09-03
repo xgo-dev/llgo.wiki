@@ -26,7 +26,7 @@ package embind
 const LLGoFiles = "_wrap/emval.cpp"
 ```
 
-- **`LLGoFiles`** lists the C/C++ source files to compile as part of this package. A single string names one file; multiple files use a space-separated string or a parallel list.
+- **`LLGoFiles`** lists the C/C++ source files to compile as part of this package. A single string names one file; multiple files use a semicolon-separated string or a parallel list.
 - Paths are relative to the Go package's directory.
 
 This is a plain constant declaration — no new Go syntax is introduced. The LLGo compiler recognizes the identifier `LLGoFiles` the same way it already recognizes other package-level LLGo directives, by name, at the package level.
@@ -130,7 +130,7 @@ Consumers simply `import "path/to/embind"` and use the exported Go API; the `.cp
 
 ## Open Questions
 
-- Exact syntax for multiple files: space-separated single string vs. a Go string slice constant (constants must currently be untyped, so a slice would require a different mechanism, e.g. a `var` recognized by name, or a delimiter convention within the string).
+- Exact syntax for multiple files: semicolon-separated single string vs. a Go string slice constant (constants must currently be untyped, so a slice would require a different mechanism, e.g. a `var` recognized by name, or a delimiter convention within the string).
 - Whether per-file or package-wide compiler flags are needed for the listed sources, and if so, how they'd be expressed.
 - How `LLGoFiles` should interact with `go vet`/`gofmt` and other tooling that is unaware of the `_wrap` convention (informational only today, since the directory is already excluded from the Go build).
 - Whether the `_wrap` directory name should be formalized as a requirement, or remain a recommended-but-not-enforced convention.
