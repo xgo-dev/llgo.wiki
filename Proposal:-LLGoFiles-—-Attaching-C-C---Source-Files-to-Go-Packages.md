@@ -31,6 +31,28 @@ const LLGoFiles = "_wrap/emval.cpp"
 
 This is a plain constant declaration — no new Go syntax is introduced. The LLGo compiler recognizes the identifier `LLGoFiles` the same way it already recognizes other package-level LLGo directives, by name, at the package level.
 
+Because `LLGoFiles` is an ordinary Go constant, it composes naturally with Go's build-tag mechanism. Platform- or condition-specific native sources are expressed the normal Go way — a filename suffix like `_linux.go`/`_darwin.go` or an explicit `//go:build` constraint — with a different `LLGoFiles` value declared in each variant:
+
+```go
+// embind_darwin.go
+//go:build darwin
+
+package embind
+
+const LLGoFiles = "_wrap/emval_darwin.mm"
+```
+
+```go
+// embind_linux.go
+//go:build linux
+
+package embind
+
+const LLGoFiles = "_wrap/emval_linux.cpp"
+```
+
+No separate mechanism for conditional native-source selection is needed; the same build-constraint evaluation Go already performs on the surrounding file decides which `LLGoFiles` constant is active.
+
 ### The `_wrap` convention
 
 There is no hard requirement that native sources live in a directory named `_wrap`, but it is the recommended convention:
@@ -103,7 +125,7 @@ Consumers simply `import "path/to/embind"` and use the exported Go API; the `.cp
 ## Alternatives Considered
 
 - **Keep using cgo's inline model exclusively.** Rejected as the primary mechanism because it does not scale well to real C++ wrappers with multiple files and degrades native-code tooling and review quality.
-- **A separate build-system file (e.g. a small YAML/JSON manifest) listing native sources.** Rejected in favor of a Go constant so that the declaration lives next to the Go code it supports, is visible to `go doc` and IDEs, and requires no new file format or parser.
+- **A separate build-system file (e.g. a small YAML/JSON manifest) listing native sources.** Rejected because `LLGoFiles` needs to compose with Go's own build-tag-based conditional compilation — different platforms often need a different set of native sources (e.g. one `LLGoFiles` list in a `_linux.go` file, another in a `_darwin.go` file, or files gated by `//go:build` constraints). A Go constant automatically inherits this for free, since it is declared inside an ordinary Go source file and is included or excluded by the same build-tag rules as everything else in that file. A separate manifest format would need to reinvent Go's build-constraint mechanism (or bolt on an ad hoc equivalent) to express the same per-platform variation, and would then have to be kept in sync with the Go files' own tags by hand.
 - **A directory-scanning convention** (compile every `.c`/`.cpp` file found under `_wrap/` automatically, with no explicit `LLGoFiles` declaration). Rejected as the primary mechanism because it is implicit and makes the set of compiled files harder to see at a glance; an explicit constant keeps the package's native footprint self-documenting. This could still be offered later as an opt-in convenience on top of `LLGoFiles`.
 
 ## Open Questions
