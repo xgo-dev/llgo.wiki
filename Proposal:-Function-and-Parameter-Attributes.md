@@ -15,7 +15,7 @@ This proposal aims to:
 
 ## Specification
 
-### Syntax
+### Syntax and selectors
 
 ```go
 //llgo:result(out) nonnull sameAs(p)
@@ -32,21 +32,11 @@ On normal return, out is non-nil and equals the entry value of p, and count is b
 
 Multiple attributes on a line are separated by whitespace. Multiple annotation lines are combined independently of order. Both the compact `//llgo:` and spaced `// llgo:` forms are accepted.
 
-Attributes apply to named function and method declarations, including external declarations. This proposal groups attributes into three kinds, described in the sections below:
-
-- **Selectors**, which identify what part of the declaration an attribute targets (the function itself, a parameter, a result, or the receiver).
-- **Function-level qualifiers**, attributes that describe the whole call and are written with no selector.
-- **Parameter and result attributes**, attributes that describe a single value and are written with a `param`, `result`, or `receiver` selector.
-
-Calling convention (`cdecl` / `stdcall`) is a related but separate mechanism, covered in its own section below, since it applies to function declarations and named function *types* rather than to individual parameters or results.
-
-### Selectors
-
-A selector identifies the whole source parameter or one whole Go result that an attribute applies to:
+Attributes apply to named function and method declarations, including external declarations. Every attribute is written with a selector that identifies what it describes:
 
 | Selector | Meaning |
 | --- | --- |
-| No selector | The function itself — see Function-level qualifiers below. |
+| No selector | The function as a whole. |
 | `param(name)` / `param(index)` | A parameter in the Go signature. |
 | `result(name)` / `result(index)` | One result in the Go signature. |
 | `receiver` | The method's receiving parameter, using the same attributes as a parameter selector. |
@@ -64,9 +54,11 @@ func Lookup(key string) *Entry {
 
 This shorthand is only valid when the function has exactly one result; functions with two or more results must select each one explicitly with `result(name)` or `result(index)`.
 
+The selector splits attributes into the two groups covered below: **function-level qualifiers**, written with no selector, and **parameter and result attributes**, written with `param`, `result`, or `receiver`.
+
 ### Function-level qualifiers
 
-These attributes take no selector — they describe the call as a whole, not a specific parameter or result:
+These attributes take no selector — they describe the call as a whole, not a specific parameter or result.
 
 | Attribute | Meaning |
 | --- | --- |
@@ -87,9 +79,52 @@ The classification follows how an access obtains its pointer. Access through a g
 
 Clocks, entropy, I/O and volatile/device observations require `other: readwrite`. Ordinary global reads require `other: read`.
 
-### Parameter and result value attributes
+#### Calling convention
 
-These attributes use a `param`, `result`, or `receiver` selector and describe a guarantee about that single value:
+Calling convention is also a function-level qualifier — `cdecl` and `stdcall` take no selector and no arguments, and apply to a function declaration or a named function *type* as a whole. It gets its own subsection because a declaration selects exactly one convention, and the convention affects argument/result representation rather than optimization.
+
+```go
+//llgo:cdecl
+type Compare func(a, b *int32) int32
+
+//llgo:stdcall
+type WindowProc func(hwnd uintptr, message uint32, wparam, lparam uintptr) uintptr
+
+//llgo:cdecl memory(args: read)
+//go:linkname NativeCompare C.native_compare
+func NativeCompare(a, b *int32) int32
+```
+
+A function declaration or named function type selects one convention. On a named function type, the annotation specifies the convention used by calls through that type. `cdecl` and `stdcall` may be combined with other function-level qualifiers and with parameter/result attributes, as in the `NativeCompare` example.
+
+| Attribute | Applicable object | Meaning |
+| --- | --- | --- |
+| `cdecl` | Function declaration / named function type | Use the target platform's native C calling convention. |
+| `stdcall` | Function declaration / named function type | Use the Windows calling convention shown in the target table below. |
+
+Native definitions use concrete, fixed-arity signatures supported by the selected ABI. C variadic binding support remains available through `cdecl`; `stdcall` requires a fixed-arity signature.
+
+`cdecl` selects the target's native C ABI, including argument and result representation.
+
+| Target | `cdecl` | `stdcall` |
+| --- | --- | --- |
+| Windows/386 | Native C ABI; caller cleans up stack arguments. | x86 stdcall; callee cleans up stack arguments. |
+| Windows/amd64 and Windows/arm64 | Platform native C ABI. | The same platform native C ABI. |
+| Other targets supported by LLGo's C ABI | Target native C ABI. | Report an unsupported-target error. |
+
+These Windows rules follow the platform's [cdecl](https://learn.microsoft.com/en-us/cpp/cpp/cdecl?view=msvc-170) and [stdcall](https://learn.microsoft.com/en-us/cpp/cpp/stdcall?view=msvc-170) conventions.
+
+Definitions, declarations, direct calls, indirect calls and callbacks must agree on the calling convention. A named native function type carries that convention across package boundaries and into calls through a function pointer.
+
+Native function types represent function pointers. Supported conversions and callback adaptation preserve the selected ABI. Callback state is supplied through an explicit context argument where the native API provides one. Conversions that require an unsupported way to carry captured Go state are diagnosed.
+
+Symbol visibility and names continue to be determined by export and linkname declarations. Calling-convention attributes must agree with those declarations, including `C.` and `stdcall.` linkname conventions. Other attributes retain their meanings and source parameter/result numbering under either convention.
+
+### Parameter and result attributes
+
+These attributes use a `param`, `result`, or `receiver` selector and describe a guarantee about that single value. They split into two kinds: value attributes, which state a fact about the value itself, and pointer parameter attributes, which state an access or lifetime rule and interact with the function-level `memory` qualifier.
+
+#### Value attributes
 
 | Attribute | Applicable object | Meaning |
 | --- | --- | --- |
@@ -100,9 +135,7 @@ These attributes use a `param`, `result`, or `receiver` selector and describe a 
 
 Parameter value attributes apply to entry values. Result attributes hold after normal return, including changes made by deferred functions.
 
-### Pointer parameter attributes
-
-These attributes also use a `param` (or `receiver`) selector, but specifically describe access and lifetime rules for a pointer parameter, and interact with the function-level `memory` attribute:
+#### Pointer parameter attributes
 
 | Attribute | Applicable object | Meaning |
 | --- | --- | --- |
@@ -129,47 +162,6 @@ The function may read through src and write through dst; its memory attribute ex
 
 The `noalias` rule follows [LLVM's pointer-parameter semantics](https://releases.llvm.org/22.1.0/docs/LangRef.html#parameter-attributes). For `param(p) noalias`, independent accesses through another parameter or a global violate the promise when they access modified memory also accessed through p. The rule concerns accessed memory, rather than pointer-address inequality alone, and lasts for this call. Nullability and saving the pointer are described separately by `nonnull` and `capture`.
 
-## Calling convention
-
-Named function types can specify their calling convention with `cdecl` or `stdcall`. Unlike the attributes above, these apply to a function declaration or a named function *type* as a whole — they take no selector and no arguments.
-
-```go
-//llgo:cdecl
-type Compare func(a, b *int32) int32
-
-//llgo:stdcall
-type WindowProc func(hwnd uintptr, message uint32, wparam, lparam uintptr) uintptr
-
-//llgo:cdecl memory(args: read)
-//go:linkname NativeCompare C.native_compare
-func NativeCompare(a, b *int32) int32
-```
-
-A function declaration or named function type selects one convention. On a named function type, the annotation specifies the convention used by calls through that type. `cdecl` and `stdcall` may be combined with the function-level and parameter/result attributes described above, as in the `NativeCompare` example.
-
-| Attribute | Applicable object | Meaning |
-| --- | --- | --- |
-| `cdecl` | Function declaration / named function type | Use the target platform's native C calling convention. |
-| `stdcall` | Function declaration / named function type | Use the Windows calling convention shown in the target table below. |
-
-Native definitions use concrete, fixed-arity signatures supported by the selected ABI. C variadic binding support remains available through `cdecl`; `stdcall` requires a fixed-arity signature.
-
-`cdecl` selects the target's native C ABI, including argument and result representation.
-
-| Target | `cdecl` | `stdcall` |
-| --- | --- | --- |
-| Windows/386 | Native C ABI; caller cleans up stack arguments. | x86 stdcall; callee cleans up stack arguments. |
-| Windows/amd64 and Windows/arm64 | Platform native C ABI. | The same platform native C ABI. |
-| Other targets supported by LLGo's C ABI | Target native C ABI. | Report an unsupported-target error. |
-
-These Windows rules follow the platform's [cdecl](https://learn.microsoft.com/en-us/cpp/cpp/cdecl?view=msvc-170) and [stdcall](https://learn.microsoft.com/en-us/cpp/cpp/stdcall?view=msvc-170) conventions.
-
-Definitions, declarations, direct calls, indirect calls and callbacks must agree on the calling convention. A named native function type carries that convention across package boundaries and into calls through a function pointer.
-
-Native function types represent function pointers. Supported conversions and callback adaptation preserve the selected ABI. Callback state is supplied through an explicit context argument where the native API provides one. Conversions that require an unsupported way to carry captured Go state are diagnosed.
-
-Symbol visibility and names continue to be determined by export and linkname declarations. Calling-convention attributes must agree with those declarations, including `C.` and `stdcall.` linkname conventions. Other attributes retain their meanings and source parameter/result numbering under either convention.
-
 ## Validity and combinations
 
 Value and behavior attributes are programmer promises. LLGo checks syntax, types and known conflicts; it relies on the author for properties of an arbitrary implementation. Incorrect promises can cause incorrect optimization. The annotations themselves generate no runtime checks.
@@ -182,43 +174,19 @@ An ABI can pass values directly, pack or split them into registers, or pass an a
 
 `llvm.assume(condition)` communicates a guaranteed condition to LLVM without adding a runtime check.
 
-### Parameter and result value attributes
-
-| Attribute | Direct matching LLVM value | Packing, splitting or indirect passing |
-| --- | --- | --- |
-| `nonnull` | LLVM nonnull and a non-null assumption. | Recover the selected Go pointer and apply the non-null condition to that value. |
-| `range` / `nonnegative` | LLVM range and the corresponding integer condition. | Recover the selected integer at its Go width and apply the condition to it. |
-| `sameAs` | LLVM returned when suitable; result uses can reuse the entry input value. | Reads of the selected Go result can reuse the entry input value after the call; other results retain their actual values. |
-
-Parameter value assumptions belong at entry; result assumptions belong on the normal return path. `sameAs` uses the entry input value even if memory supplying that value changes during the call.
-
 ### Function-level qualifiers
 
 | Attribute | Direct matching LLVM value | Packing, splitting or indirect passing |
 | --- | --- | --- |
 | `noreturn` | LLVM noreturn. | Preserve it on the generated function that never returns normally. |
 | `cold` | LLVM cold. | Preserve the hint independently of value representation. |
-
-### Calling convention
-
-| Attribute | Direct matching LLVM value | Packing, splitting or indirect passing |
-| --- | --- | --- |
 | `cdecl` / `stdcall` | Select the declared calling convention. | Apply its argument and result rules consistently to definitions and all calls. |
 
-### Pointer parameter attributes
-
-Memory-related attributes require the following adjustments:
+Memory-related qualifiers require the following adjustments:
 
 | Attribute | LLVM implementation | ABI adjustments |
 | --- | --- | --- |
 | `memory` | Corresponding LLVM memory attribute. | Include indirect argument reads and sret writes. Allow corresponding other-memory accesses when pointers inside an aggregate cannot be classified as LLVM argument memory. |
-| `noalias` | LLVM parameter noalias. | Preserve it on the corresponding pointer parameter when other arguments or results change. |
-| `access` | LLVM parameter readnone/readonly/writeonly; readwrite is unrestricted. | Preserve the restriction on the corresponding pointer parameter. |
-| `capture(none)` | LLVM captures(none). | Preserve it on the corresponding pointer parameter. |
-| `capture(results)` | LLVM return-only capture. | Allow capture through memory when sret implements the source return. |
-| `capture(any)` | Unrestricted capture. | Retain unrestricted capture. |
-
-A pointer's attributes describe that pointer, including when it is stored inside ABI transfer storage. The transfer-storage address represents a different value. Where an ABI representation prevents LLVM from expressing a restriction precisely, use weaker LLVM restrictions and retain correct program behavior.
 
 For a source `memory(none)` function, ABI copies alone may require:
 
@@ -228,6 +196,28 @@ For a source `memory(none)` function, ABI copies alone may require:
 | Read an indirect argument copy | `memory(argmem: read)` |
 | Write result storage | `memory(argmem: write)` |
 | Both | `memory(argmem: readwrite)` |
+
+### Parameter and result attributes
+
+| Attribute | Direct matching LLVM value | Packing, splitting or indirect passing |
+| --- | --- | --- |
+| `nonnull` | LLVM nonnull and a non-null assumption. | Recover the selected Go pointer and apply the non-null condition to that value. |
+| `range` / `nonnegative` | LLVM range and the corresponding integer condition. | Recover the selected integer at its Go width and apply the condition to it. |
+| `sameAs` | LLVM returned when suitable; result uses can reuse the entry input value. | Reads of the selected Go result can reuse the entry input value after the call; other results retain their actual values. |
+
+Parameter value assumptions belong at entry; result assumptions belong on the normal return path. `sameAs` uses the entry input value even if memory supplying that value changes during the call.
+
+Pointer parameter attributes require the following adjustments:
+
+| Attribute | LLVM implementation | ABI adjustments |
+| --- | --- | --- |
+| `noalias` | LLVM parameter noalias. | Preserve it on the corresponding pointer parameter when other arguments or results change. |
+| `access` | LLVM parameter readnone/readonly/writeonly; readwrite is unrestricted. | Preserve the restriction on the corresponding pointer parameter. |
+| `capture(none)` | LLVM captures(none). | Preserve it on the corresponding pointer parameter. |
+| `capture(results)` | LLVM return-only capture. | Allow capture through memory when sret implements the source return. |
+| `capture(any)` | Unrestricted capture. | Retain unrestricted capture. |
+
+A pointer's attributes describe that pointer, including when it is stored inside ABI transfer storage. The transfer-storage address represents a different value. Where an ABI representation prevents LLVM from expressing a restriction precisely, use weaker LLVM restrictions and retain correct program behavior.
 
 Compiler-added GC and scheduling operations must also be accounted for consistently in definitions and imported declarations. Required operations that cannot be reconciled with retained restrictions produce a diagnostic.
 
