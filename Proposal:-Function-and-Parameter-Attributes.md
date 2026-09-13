@@ -17,15 +17,13 @@ Attributes apply to named function and method declarations, including external d
 
 ## Function attributes
 
-These attributes take no selector — they describe the call as a whole, not a specific parameter or result.
+These attributes take no selector — they describe the call as a whole, not a specific parameter or result. Each attribute below is independent and is written on its own `//llgo:` line; a declaration may combine several of them (`cdecl` and `stdcall` are the one pair that's mutually exclusive, since a declaration selects exactly one calling convention).
 
-| Attribute | Meaning |
-| --- | --- |
-| `memory(...)` | Restricts the whole call and its callees' access through input pointers, to globals and to external state. Local variables and ABI copies are accounted for separately. |
-| `noreturn` | The function never returns normally; it may panic or run indefinitely. |
-| `cold` | Calls are expected to be uncommon; an optimization hint. |
+### Memory
 
-The modes for `memory` are none/read/write/readwrite:
+`memory(...)` restricts the whole call and its callees' access through input pointers, to globals and to external state. Local variables and ABI copies are accounted for separately.
+
+The modes are none/read/write/readwrite:
 
 - `memory(none)`: no access through input pointers, to globals or to external state.
 - `memory(read)`: reads are allowed, writes are not.
@@ -38,9 +36,42 @@ The classification follows how an access obtains its pointer. Access through a g
 
 Clocks, entropy, I/O and volatile/device observations require `other: readwrite`. Ordinary global reads require `other: read`.
 
+```go
+//llgo:memory(none)
+func Add(a, b int) int {
+    return a + b
+}
+```
+
+`Add` touches no memory at all — both parameters are passed by value, so there is nothing to read or write through a pointer. A more elaborate example combining `memory` with a per-parameter `access` restriction is given under Pointer parameter attributes below.
+
+### Noreturn
+
+`noreturn` states that the function never returns normally; it may panic or run indefinitely.
+
+```go
+//llgo:noreturn
+func Fatal(msg string) {
+    panic(msg)
+}
+```
+
+Callers and the optimizer can treat any code path after a call to `Fatal` as unreachable.
+
+### Cold
+
+`cold` is an optimization hint: calls to the function are expected to be uncommon, so the compiler may deprioritize the call path for size or speed.
+
+```go
+//llgo:cold
+func logRareEvent(err error) {
+    ...
+}
+```
+
 ### Calling convention
 
-Calling convention is also a function attribute — `cdecl` and `stdcall` take no selector and no arguments, and apply to a function declaration or a named function *type* as a whole. It gets its own subsection because a declaration selects exactly one convention, and the convention affects argument/result representation rather than optimization.
+`cdecl` and `stdcall` take no arguments and apply to a function declaration or a named function *type* as a whole, selecting the ABI used for arguments, results, and stack cleanup.
 
 ```go
 //llgo:cdecl
@@ -48,13 +79,20 @@ type Compare func(a, b *int32) int32
 
 //llgo:stdcall
 type WindowProc func(hwnd uintptr, message uint32, wparam, lparam uintptr) uintptr
+```
 
-//llgo:cdecl memory(args: read)
+`cdecl` and `stdcall` are each written on their own line and cannot be merged onto the same `//llgo:` line as another attribute. To combine a calling convention with another function attribute, write two separate lines:
+
+```go
+//llgo:cdecl
+//llgo:memory(args: read)
 //go:linkname NativeCompare C.native_compare
 func NativeCompare(a, b *int32) int32
 ```
 
-A function declaration or named function type selects one convention. On a named function type, the annotation specifies the convention used by calls through that type. `cdecl` and `stdcall` may be combined with other function attributes and with parameter/result attributes, as in the `NativeCompare` example.
+> **Note:** `//go:linkname` (and the analogous `//llgo:link`) already implies a calling convention through the linked symbol's name — `C.native_compare` implies `cdecl`, and a name of the form `stdcall.<symbol>` implies `stdcall`. How that implicit convention relates to an explicit `//llgo:cdecl` / `//llgo:stdcall` annotation on the same declaration (e.g. whether one is required, or how a conflict is diagnosed) is left to a separate, forthcoming proposal on `//go:linkname` and `//llgo:link`.
+
+A function declaration or named function type selects one convention. On a named function type, the annotation specifies the convention used by calls through that type.
 
 | Attribute | Applicable object | Meaning |
 | --- | --- | --- |
@@ -84,7 +122,7 @@ Symbol visibility and names continue to be determined by export and linkname dec
 These attributes use a `param`, `result`, or `receiver` selector to identify the single parameter, result, or receiver they describe:
 
 ```go
-//llgo:result(out) nonnull sameAs(p)
+//llgo:result(out) nonnull sameas(p)
 //llgo:result(count) range(0, 64)
 func Make(p *int, n uint32) (out *int, count uint32) {
     if p == nil {
@@ -126,7 +164,7 @@ Parameter and result attributes split into two kinds: value attributes, which st
 | `nonnull` | Pointer parameter/result | The pointer is not nil. Valid dereferencing still depends on the referenced memory. |
 | `range(lo, hi)` | Integer parameter/result | `lo <= value && value < hi`, using integer-literal bounds and a nonempty, non-wrapping interval within the Go type's domain. |
 | `nonnegative` | Integer parameter/result | `value >= 0`. The width of int follows the target. On unsigned integers this adds no restriction. |
-| `sameAs(name)` / `sameAs(receiver)` | Pointer/integer result | The result equals the selected input's entry value. Integer types must match; pointer conversions must preserve the pointer. |
+| `sameas(name)` / `sameas(receiver)` | Pointer/integer result | The result equals the selected input's entry value. Integer types must match; pointer conversions must preserve the pointer. |
 
 Parameter value attributes apply to entry values. Result attributes hold after normal return, including changes made by deferred functions.
 
@@ -198,9 +236,9 @@ For a source `memory(none)` function, ABI copies alone may require:
 | --- | --- | --- |
 | `nonnull` | LLVM nonnull and a non-null assumption. | Recover the selected Go pointer and apply the non-null condition to that value. |
 | `range` / `nonnegative` | LLVM range and the corresponding integer condition. | Recover the selected integer at its Go width and apply the condition to it. |
-| `sameAs` | LLVM returned when suitable; result uses can reuse the entry input value. | Reads of the selected Go result can reuse the entry input value after the call; other results retain their actual values. |
+| `sameas` | LLVM returned when suitable; result uses can reuse the entry input value. | Reads of the selected Go result can reuse the entry input value after the call; other results retain their actual values. |
 
-Parameter value assumptions belong at entry; result assumptions belong on the normal return path. `sameAs` uses the entry input value even if memory supplying that value changes during the call.
+Parameter value assumptions belong at entry; result assumptions belong on the normal return path. `sameas` uses the entry input value even if memory supplying that value changes during the call.
 
 Pointer parameter attributes require the following adjustments:
 
