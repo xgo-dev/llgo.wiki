@@ -15,7 +15,7 @@ This proposal aims to:
 
 ## Specification
 
-### Syntax and applicable declarations
+### Syntax
 
 ```go
 //llgo:result(out) nonnull sameAs(p)
@@ -30,39 +30,49 @@ func Make(p *int, n uint32) (out *int, count uint32) {
 
 On normal return, out is non-nil and equals the entry value of p, and count is below 64. Calling Make(nil, n) still panics.
 
-Attributes apply to named function and method declarations, including external declarations. A selector identifies the whole source parameter or one whole Go result:
+Multiple attributes on a line are separated by whitespace. Multiple annotation lines are combined independently of order. Both the compact `//llgo:` and spaced `// llgo:` forms are accepted.
+
+Attributes apply to named function and method declarations, including external declarations. This proposal groups attributes into three kinds, described in the sections below:
+
+- **Selectors**, which identify what part of the declaration an attribute targets (the function itself, a parameter, a result, or the receiver).
+- **Function-level qualifiers**, attributes that describe the whole call and are written with no selector.
+- **Parameter and result attributes**, attributes that describe a single value and are written with a `param`, `result`, or `receiver` selector.
+
+Calling convention (`cdecl` / `stdcall`) is a related but separate mechanism, covered in its own section below, since it applies to function declarations and named function *types* rather than to individual parameters or results.
+
+### Selectors
+
+A selector identifies the whole source parameter or one whole Go result that an attribute applies to:
 
 | Selector | Meaning |
 | --- | --- |
-| No selector | The function. |
+| No selector | The function itself — see Function-level qualifiers below. |
 | `param(name)` / `param(index)` | A parameter in the Go signature. |
 | `result(name)` / `result(index)` | One result in the Go signature. |
-| `receiver` | The method's receiving parameter, using the same input attributes. |
+| `receiver` | The method's receiving parameter, using the same attributes as a parameter selector. |
 
-Indices start at zero and count source parameters or results. The receiver has its own selector. Unnamed parameters/results and those named `_` are selected by index. ABI changes preserve this numbering.
+**Indexing.** `index` is **0-based**: index `0` is the first source parameter or result, index `1` is the second, and so on. Indices count declared parameters/results in source order, including unnamed ones and those named `_`. ABI changes (packing, splitting, indirect passing, sret, etc.) never renumber parameters or results — `param(i)` and `result(i)` always refer back to the corresponding whole Go value.
 
-Multiple attributes on a line are separated by whitespace. Multiple annotation lines are combined independently of order. Both the compact `//llgo:` and spaced `// llgo:` forms are accepted.
+**Single-result shorthand.** When a function declares exactly one result, `result` may be written with no selector at all — `//llgo:result` — as shorthand for `result(0)`:
 
-Named function types can specify their calling convention with `cdecl` or `stdcall`, as described below.
+```go
+//llgo:result nonnull
+func Lookup(key string) *Entry {
+    ...
+}
+```
 
-### Attributes
+This shorthand is only valid when the function has exactly one result; functions with two or more results must select each one explicitly with `result(name)` or `result(index)`.
 
-| Attribute | Applicable object | Meaning |
-| --- | --- | --- |
-| `nonnull` | Pointer parameter/result | The pointer is not nil. Valid dereferencing still depends on the referenced memory. |
-| `range(lo, hi)` | Integer parameter/result | `lo <= value && value < hi`, using integer-literal bounds and a nonempty, non-wrapping interval within the Go type's domain. |
-| `nonnegative` | Integer parameter/result | `value >= 0`. The width of int follows the target. On unsigned integers this adds no restriction. |
-| `sameAs(name)` / `sameAs(receiver)` | Pointer/integer result | The result equals the selected input's entry value. Integer types must match; pointer conversions must preserve the pointer. |
-| `memory(...)` | Function | Restricts the whole call and its callees' access through input pointers, to globals and to external state. Local variables and ABI copies are accounted for separately. |
-| `access(none/read/write/readwrite)` | Pointer parameter | Allows no reads/writes, reads, writes, or both through this particular pointer and pointers derived from it. |
-| `capture(none)` | Pointer parameter | The pointer or its address is never saved anywhere visible outside the call, even temporarily or through a result. |
-| `capture(results)` | Pointer parameter | Allows saving the pointer only through returned values, including within a returned struct. |
-| `capture(any)` | Pointer parameter | Allows unrestricted saving of the pointer. |
-| `noalias` | Pointer parameter | During the call, memory accessed through this pointer that is modified by any means must be accessed only through this pointer or pointers derived from it. Shared reads of unmodified memory remain allowed. |
-| `noreturn` | Function | The function never returns normally; it may panic or run indefinitely. |
-| `cold` | Function | Calls are expected to be uncommon; an optimization hint. |
-| `cdecl` | Function declaration / named function type | Use the target platform's native C calling convention. |
-| `stdcall` | Function declaration / named function type | Use the Windows calling convention shown in the target table below. |
+### Function-level qualifiers
+
+These attributes take no selector — they describe the call as a whole, not a specific parameter or result:
+
+| Attribute | Meaning |
+| --- | --- |
+| `memory(...)` | Restricts the whole call and its callees' access through input pointers, to globals and to external state. Local variables and ABI copies are accounted for separately. |
+| `noreturn` | The function never returns normally; it may panic or run indefinitely. |
+| `cold` | Calls are expected to be uncommon; an optimization hint. |
 
 The modes for `memory` are none/read/write/readwrite:
 
@@ -76,6 +86,33 @@ A default mode applies to both args and other; an explicit location overrides it
 The classification follows how an access obtains its pointer. Access through a global is other even if the pointer equals an input. A pointer loaded from input-addressed memory is not automatically part of args.
 
 Clocks, entropy, I/O and volatile/device observations require `other: readwrite`. Ordinary global reads require `other: read`.
+
+### Parameter and result value attributes
+
+These attributes use a `param`, `result`, or `receiver` selector and describe a guarantee about that single value:
+
+| Attribute | Applicable object | Meaning |
+| --- | --- | --- |
+| `nonnull` | Pointer parameter/result | The pointer is not nil. Valid dereferencing still depends on the referenced memory. |
+| `range(lo, hi)` | Integer parameter/result | `lo <= value && value < hi`, using integer-literal bounds and a nonempty, non-wrapping interval within the Go type's domain. |
+| `nonnegative` | Integer parameter/result | `value >= 0`. The width of int follows the target. On unsigned integers this adds no restriction. |
+| `sameAs(name)` / `sameAs(receiver)` | Pointer/integer result | The result equals the selected input's entry value. Integer types must match; pointer conversions must preserve the pointer. |
+
+Parameter value attributes apply to entry values. Result attributes hold after normal return, including changes made by deferred functions.
+
+### Pointer parameter attributes
+
+These attributes also use a `param` (or `receiver`) selector, but specifically describe access and lifetime rules for a pointer parameter, and interact with the function-level `memory` attribute:
+
+| Attribute | Applicable object | Meaning |
+| --- | --- | --- |
+| `access(none/read/write/readwrite)` | Pointer parameter | Allows no reads/writes, reads, writes, or both through this particular pointer and pointers derived from it. |
+| `capture(none)` | Pointer parameter | The pointer or its address is never saved anywhere visible outside the call, even temporarily or through a result. |
+| `capture(results)` | Pointer parameter | Allows saving the pointer only through returned values, including within a returned struct. |
+| `capture(any)` | Pointer parameter | Allows unrestricted saving of the pointer. |
+| `noalias` | Pointer parameter | During the call, memory accessed through this pointer that is modified by any means must be accessed only through this pointer or pointers derived from it. Shared reads of unmodified memory remain allowed. |
+
+`memory`, `access`, `capture` and `noalias` cover the whole call, including functions it calls.
 
 `memory` and `access` apply together: `memory` limits the whole call, while `access` limits the accesses through a selected pointer parameter. An access must satisfy both. For example:
 
@@ -92,7 +129,9 @@ The function may read through src and write through dst; its memory attribute ex
 
 The `noalias` rule follows [LLVM's pointer-parameter semantics](https://releases.llvm.org/22.1.0/docs/LangRef.html#parameter-attributes). For `param(p) noalias`, independent accesses through another parameter or a global violate the promise when they access modified memory also accessed through p. The rule concerns accessed memory, rather than pointer-address inequality alone, and lasts for this call. Nullability and saving the pointer are described separately by `nonnull` and `capture`.
 
-`cdecl` and `stdcall` use the same annotation syntax on function declarations and named function types:
+## Calling convention
+
+Named function types can specify their calling convention with `cdecl` or `stdcall`. Unlike the attributes above, these apply to a function declaration or a named function *type* as a whole — they take no selector and no arguments.
 
 ```go
 //llgo:cdecl
@@ -106,7 +145,12 @@ type WindowProc func(hwnd uintptr, message uint32, wparam, lparam uintptr) uintp
 func NativeCompare(a, b *int32) int32
 ```
 
-`cdecl` and `stdcall` take no arguments. A function declaration or named function type selects one convention. On a named function type, the annotation specifies the convention used by calls through that type.
+A function declaration or named function type selects one convention. On a named function type, the annotation specifies the convention used by calls through that type. `cdecl` and `stdcall` may be combined with the function-level and parameter/result attributes described above, as in the `NativeCompare` example.
+
+| Attribute | Applicable object | Meaning |
+| --- | --- | --- |
+| `cdecl` | Function declaration / named function type | Use the target platform's native C calling convention. |
+| `stdcall` | Function declaration / named function type | Use the Windows calling convention shown in the target table below. |
 
 Native definitions use concrete, fixed-arity signatures supported by the selected ABI. C variadic binding support remains available through `cdecl`; `stdcall` requires a fixed-arity signature.
 
@@ -126,9 +170,7 @@ Native function types represent function pointers. Supported conversions and cal
 
 Symbol visibility and names continue to be determined by export and linkname declarations. Calling-convention attributes must agree with those declarations, including `C.` and `stdcall.` linkname conventions. Other attributes retain their meanings and source parameter/result numbering under either convention.
 
-### Validity and combinations
-
-Parameter value attributes apply to entry values. Result attributes hold after normal return, including changes made by deferred functions. `memory`, `access`, `capture` and `noalias` cover the whole call, including functions it calls.
+## Validity and combinations
 
 Value and behavior attributes are programmer promises. LLGo checks syntax, types and known conflicts; it relies on the author for properties of an arbitrary implementation. Incorrect promises can cause incorrect optimization. The annotations themselves generate no runtime checks.
 
@@ -140,16 +182,30 @@ An ABI can pass values directly, pack or split them into registers, or pass an a
 
 `llvm.assume(condition)` communicates a guaranteed condition to LLVM without adding a runtime check.
 
+### Parameter and result value attributes
+
 | Attribute | Direct matching LLVM value | Packing, splitting or indirect passing |
 | --- | --- | --- |
 | `nonnull` | LLVM nonnull and a non-null assumption. | Recover the selected Go pointer and apply the non-null condition to that value. |
 | `range` / `nonnegative` | LLVM range and the corresponding integer condition. | Recover the selected integer at its Go width and apply the condition to it. |
 | `sameAs` | LLVM returned when suitable; result uses can reuse the entry input value. | Reads of the selected Go result can reuse the entry input value after the call; other results retain their actual values. |
-| `noreturn` | LLVM noreturn. | Preserve it on the generated function that never returns normally. |
-| `cold` | LLVM cold. | Preserve the hint independently of value representation. |
-| `cdecl` / `stdcall` | Select the declared calling convention. | Apply its argument and result rules consistently to definitions and all calls. |
 
 Parameter value assumptions belong at entry; result assumptions belong on the normal return path. `sameAs` uses the entry input value even if memory supplying that value changes during the call.
+
+### Function-level qualifiers
+
+| Attribute | Direct matching LLVM value | Packing, splitting or indirect passing |
+| --- | --- | --- |
+| `noreturn` | LLVM noreturn. | Preserve it on the generated function that never returns normally. |
+| `cold` | LLVM cold. | Preserve the hint independently of value representation. |
+
+### Calling convention
+
+| Attribute | Direct matching LLVM value | Packing, splitting or indirect passing |
+| --- | --- | --- |
+| `cdecl` / `stdcall` | Select the declared calling convention. | Apply its argument and result rules consistently to definitions and all calls. |
+
+### Pointer parameter attributes
 
 Memory-related attributes require the following adjustments:
 
