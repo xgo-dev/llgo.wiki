@@ -13,50 +13,9 @@ This proposal aims to:
 - Preserve attribute meanings across ABI conversion, imports, generic instantiation and cached builds.
 - Express runtime properties through the same source annotations available to ordinary packages.
 
-## Specification
+Attributes apply to named function and method declarations, including external declarations, and split into two groups: **function attributes**, written with no selector, and **parameter and result attributes**, written with a `param`, `result`, or `receiver` selector.
 
-### Syntax and selectors
-
-```go
-//llgo:result(out) nonnull sameAs(p)
-//llgo:result(count) range(0, 64)
-func Make(p *int, n uint32) (out *int, count uint32) {
-    if p == nil {
-        panic("nil pointer")
-    }
-    return p, n & 63
-}
-```
-
-On normal return, out is non-nil and equals the entry value of p, and count is below 64. Calling Make(nil, n) still panics.
-
-Multiple attributes on a line are separated by whitespace. Multiple annotation lines are combined independently of order. Both the compact `//llgo:` and spaced `// llgo:` forms are accepted.
-
-Attributes apply to named function and method declarations, including external declarations. Every attribute is written with a selector that identifies what it describes:
-
-| Selector | Meaning |
-| --- | --- |
-| No selector | The function as a whole. |
-| `param(name)` / `param(index)` | A parameter in the Go signature. |
-| `result(name)` / `result(index)` | One result in the Go signature. |
-| `receiver` | The method's receiving parameter, using the same attributes as a parameter selector. |
-
-**Indexing.** `index` is **0-based**: index `0` is the first source parameter or result, index `1` is the second, and so on. Indices count declared parameters/results in source order, including unnamed ones and those named `_`. ABI changes (packing, splitting, indirect passing, sret, etc.) never renumber parameters or results — `param(i)` and `result(i)` always refer back to the corresponding whole Go value.
-
-**Single-result shorthand.** When a function declares exactly one result, `result` may be written with no selector at all — `//llgo:result` — as shorthand for `result(0)`:
-
-```go
-//llgo:result nonnull
-func Lookup(key string) *Entry {
-    ...
-}
-```
-
-This shorthand is only valid when the function has exactly one result; functions with two or more results must select each one explicitly with `result(name)` or `result(index)`.
-
-The selector splits attributes into the two groups covered below: **function-level qualifiers**, written with no selector, and **parameter and result attributes**, written with `param`, `result`, or `receiver`.
-
-### Function-level qualifiers
+## Function attributes
 
 These attributes take no selector — they describe the call as a whole, not a specific parameter or result.
 
@@ -79,9 +38,9 @@ The classification follows how an access obtains its pointer. Access through a g
 
 Clocks, entropy, I/O and volatile/device observations require `other: readwrite`. Ordinary global reads require `other: read`.
 
-#### Calling convention
+### Calling convention
 
-Calling convention is also a function-level qualifier — `cdecl` and `stdcall` take no selector and no arguments, and apply to a function declaration or a named function *type* as a whole. It gets its own subsection because a declaration selects exactly one convention, and the convention affects argument/result representation rather than optimization.
+Calling convention is also a function attribute — `cdecl` and `stdcall` take no selector and no arguments, and apply to a function declaration or a named function *type* as a whole. It gets its own subsection because a declaration selects exactly one convention, and the convention affects argument/result representation rather than optimization.
 
 ```go
 //llgo:cdecl
@@ -95,7 +54,7 @@ type WindowProc func(hwnd uintptr, message uint32, wparam, lparam uintptr) uintp
 func NativeCompare(a, b *int32) int32
 ```
 
-A function declaration or named function type selects one convention. On a named function type, the annotation specifies the convention used by calls through that type. `cdecl` and `stdcall` may be combined with other function-level qualifiers and with parameter/result attributes, as in the `NativeCompare` example.
+A function declaration or named function type selects one convention. On a named function type, the annotation specifies the convention used by calls through that type. `cdecl` and `stdcall` may be combined with other function attributes and with parameter/result attributes, as in the `NativeCompare` example.
 
 | Attribute | Applicable object | Meaning |
 | --- | --- | --- |
@@ -120,11 +79,47 @@ Native function types represent function pointers. Supported conversions and cal
 
 Symbol visibility and names continue to be determined by export and linkname declarations. Calling-convention attributes must agree with those declarations, including `C.` and `stdcall.` linkname conventions. Other attributes retain their meanings and source parameter/result numbering under either convention.
 
-### Parameter and result attributes
+## Parameter and result attributes
 
-These attributes use a `param`, `result`, or `receiver` selector and describe a guarantee about that single value. They split into two kinds: value attributes, which state a fact about the value itself, and pointer parameter attributes, which state an access or lifetime rule and interact with the function-level `memory` qualifier.
+These attributes use a `param`, `result`, or `receiver` selector to identify the single parameter, result, or receiver they describe:
 
-#### Value attributes
+```go
+//llgo:result(out) nonnull sameAs(p)
+//llgo:result(count) range(0, 64)
+func Make(p *int, n uint32) (out *int, count uint32) {
+    if p == nil {
+        panic("nil pointer")
+    }
+    return p, n & 63
+}
+```
+
+On normal return, out is non-nil and equals the entry value of p, and count is below 64. Calling Make(nil, n) still panics.
+
+Multiple attributes on a line are separated by whitespace. Multiple annotation lines are combined independently of order. Both the compact `//llgo:` and spaced `// llgo:` forms are accepted.
+
+| Selector | Meaning |
+| --- | --- |
+| `param(name)` / `param(index)` | A parameter in the Go signature. |
+| `result(name)` / `result(index)` | One result in the Go signature. |
+| `receiver` | The method's receiving parameter, using the same attributes as a parameter selector. |
+
+**Indexing.** `index` is **0-based**: index `0` is the first source parameter or result, index `1` is the second, and so on. Indices count declared parameters/results in source order, including unnamed ones and those named `_`. ABI changes (packing, splitting, indirect passing, sret, etc.) never renumber parameters or results — `param(i)` and `result(i)` always refer back to the corresponding whole Go value.
+
+**Single-result shorthand.** When a function declares exactly one result, `result` may be written with no selector at all — `//llgo:result` — as shorthand for `result(0)`:
+
+```go
+//llgo:result nonnull
+func Lookup(key string) *Entry {
+    ...
+}
+```
+
+This shorthand is only valid when the function has exactly one result; functions with two or more results must select each one explicitly with `result(name)` or `result(index)`.
+
+Parameter and result attributes split into two kinds: value attributes, which state a fact about the value itself, and pointer parameter attributes, which state an access or lifetime rule and interact with the function attribute `memory`.
+
+### Value attributes
 
 | Attribute | Applicable object | Meaning |
 | --- | --- | --- |
@@ -135,7 +130,7 @@ These attributes use a `param`, `result`, or `receiver` selector and describe a 
 
 Parameter value attributes apply to entry values. Result attributes hold after normal return, including changes made by deferred functions.
 
-#### Pointer parameter attributes
+### Pointer parameter attributes
 
 | Attribute | Applicable object | Meaning |
 | --- | --- | --- |
@@ -174,7 +169,7 @@ An ABI can pass values directly, pack or split them into registers, or pass an a
 
 `llvm.assume(condition)` communicates a guaranteed condition to LLVM without adding a runtime check.
 
-### Function-level qualifiers
+### Function attributes
 
 | Attribute | Direct matching LLVM value | Packing, splitting or indirect passing |
 | --- | --- | --- |
