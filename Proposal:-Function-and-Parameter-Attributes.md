@@ -15,35 +15,11 @@ This proposal aims to:
 
 Attributes apply to named function and method declarations, including external declarations, and split into two groups: **function attributes**, written with no selector, and **parameter and result attributes**, written with a `param`, `result`, or `receiver` selector.
 
+To keep this initial proposal focused, it covers a deliberately small set of attributes. `memory` (a function attribute restricting whole-call memory access) and `capture` (a pointer-parameter attribute restricting where a pointer may be saved) are left for a later proposal.
+
 ## Function attributes
 
 These attributes take no selector — they describe the call as a whole, not a specific parameter or result. Each attribute below is independent and is written on its own `//llgo:` line; a declaration may combine several of them (`cdecl` and `stdcall` are the one pair that's mutually exclusive, since a declaration selects exactly one calling convention).
-
-### Memory
-
-`memory(...)` restricts the whole call and its callees' access through input pointers, to globals and to external state. Local variables and ABI copies are accounted for separately.
-
-The modes are none/read/write/readwrite:
-
-- `memory(none)`: no access through input pointers, to globals or to external state.
-- `memory(read)`: reads are allowed, writes are not.
-- `memory(args: read)`: only reads through input-derived pointers are allowed.
-- `memory(args: readwrite, other: read)`: input-derived accesses may read or write; other accesses may only read.
-
-A default mode applies to both args and other; an explicit location overrides it. Without a default, unspecified locations are none.
-
-The classification follows how an access obtains its pointer. Access through a global is other even if the pointer equals an input. A pointer loaded from input-addressed memory is not automatically part of args.
-
-Clocks, entropy, I/O and volatile/device observations require `other: readwrite`. Ordinary global reads require `other: read`.
-
-```go
-//llgo:memory(none)
-func Add(a, b int) int {
-    return a + b
-}
-```
-
-`Add` touches no memory at all — both parameters are passed by value, so there is nothing to read or write through a pointer. A more elaborate example combining `memory` with a per-parameter `access` restriction is given under Pointer parameter attributes below.
 
 ### Noreturn
 
@@ -81,16 +57,18 @@ type Compare func(a, b *int32) int32
 type WindowProc func(hwnd uintptr, message uint32, wparam, lparam uintptr) uintptr
 ```
 
-`cdecl` and `stdcall` are each written on their own line and cannot be merged onto the same `//llgo:` line as another attribute. To combine a calling convention with another function attribute, write two separate lines:
+The convention also governs any function-typed parameter or result of a `cdecl`/`stdcall` declaration, not just the declaration's own call sequence. For example:
 
 ```go
 //llgo:cdecl
-//llgo:memory(args: read)
-//go:linkname NativeCompare C.native_compare
-func NativeCompare(a, b *int32) int32
+func Sort(arr []string, cmp func(a, b string) int) {
+    ...
+}
 ```
 
-> **Note:** `//go:linkname` (and the analogous `//llgo:link`) already implies a calling convention through the linked symbol's name — `C.native_compare` implies `cdecl`, and a name of the form `stdcall.<symbol>` implies `stdcall`. How that implicit convention relates to an explicit `//llgo:cdecl` / `//llgo:stdcall` annotation on the same declaration (e.g. whether one is required, or how a conflict is diagnosed) is left to a separate, forthcoming proposal on `//go:linkname` and `//llgo:link`.
+Here `cdecl` means both that `Sort` itself is called using the C calling convention, and that `cmp` is an ordinary C callback — a plain function pointer that cannot capture Go closure state — rather than a Go closure value.
+
+> **Note:** `//go:linkname` (and the analogous `//llgo:link`) already implies a calling convention through the linked symbol's name — `C.native_compare` implies `cdecl`, and a name of the form `stdcall.<symbol>` implies `stdcall`. Because the convention is already implied there, a `//go:linkname`/`//llgo:link` declaration does not also carry an explicit `//llgo:cdecl` / `//llgo:stdcall` annotation. The details of that implicit-convention mechanism are left to a separate, forthcoming proposal on `//go:linkname` and `//llgo:link`.
 
 A function declaration or named function type selects one convention. On a named function type, the annotation specifies the convention used by calls through that type.
 
@@ -113,7 +91,7 @@ These Windows rules follow the platform's [cdecl](https://learn.microsoft.com/en
 
 Definitions, declarations, direct calls, indirect calls and callbacks must agree on the calling convention. A named native function type carries that convention across package boundaries and into calls through a function pointer.
 
-Native function types represent function pointers. Supported conversions and callback adaptation preserve the selected ABI. Callback state is supplied through an explicit context argument where the native API provides one. Conversions that require an unsupported way to carry captured Go state are diagnosed.
+Native function types represent function pointers. Supported conversions and callback adaptation preserve the selected ABI. Conversions that require an unsupported way to carry captured Go state are diagnosed.
 
 Symbol visibility and names continue to be determined by export and linkname declarations. Calling-convention attributes must agree with those declarations, including `C.` and `stdcall.` linkname conventions. Other attributes retain their meanings and source parameter/result numbering under either convention.
 
@@ -155,35 +133,20 @@ func Lookup(key string) *Entry {
 
 This shorthand is only valid when the function has exactly one result; functions with two or more results must select each one explicitly with `result(name)` or `result(index)`.
 
-Parameter and result attributes split into two kinds: value attributes, which state a fact about the value itself, and pointer parameter attributes, which state an access or lifetime rule and interact with the function attribute `memory`.
-
-### Value attributes
+Parameter and result attributes describe either a fact about the value itself, or an access rule for a pointer parameter:
 
 | Attribute | Applicable object | Meaning |
 | --- | --- | --- |
 | `nonnull` | Pointer parameter/result | The pointer is not nil. Valid dereferencing still depends on the referenced memory. |
 | `range(lo, hi)` | Integer parameter/result | `lo <= value && value < hi`, using integer-literal bounds and a nonempty, non-wrapping interval within the Go type's domain. |
 | `nonnegative` | Integer parameter/result | `value >= 0`. The width of int follows the target. On unsigned integers this adds no restriction. |
-| `sameas(name)` / `sameas(receiver)` | Pointer/integer result | The result equals the selected input's entry value. Integer types must match; pointer conversions must preserve the pointer. |
-
-Parameter value attributes apply to entry values. Result attributes hold after normal return, including changes made by deferred functions.
-
-### Pointer parameter attributes
-
-| Attribute | Applicable object | Meaning |
-| --- | --- | --- |
+| `sameas(name)` | Pointer/integer result | The result equals the entry value of the parameter named `name`. Integer types must match; pointer conversions must preserve the pointer. |
 | `access(none/read/write/readwrite)` | Pointer parameter | Allows no reads/writes, reads, writes, or both through this particular pointer and pointers derived from it. |
-| `capture(none)` | Pointer parameter | The pointer or its address is never saved anywhere visible outside the call, even temporarily or through a result. |
-| `capture(results)` | Pointer parameter | Allows saving the pointer only through returned values, including within a returned struct. |
-| `capture(any)` | Pointer parameter | Allows unrestricted saving of the pointer. |
 | `noalias` | Pointer parameter | During the call, memory accessed through this pointer that is modified by any means must be accessed only through this pointer or pointers derived from it. Shared reads of unmodified memory remain allowed. |
 
-`memory`, `access`, `capture` and `noalias` cover the whole call, including functions it calls.
-
-`memory` and `access` apply together: `memory` limits the whole call, while `access` limits the accesses through a selected pointer parameter. An access must satisfy both. For example:
+Parameter value attributes (`nonnull`, `range`, `nonnegative`) apply to entry values; result forms, including `sameas`, hold after normal return, including changes made by deferred functions. `access` and `noalias` instead describe a pointer's access pattern during the call, and cover the whole call, including functions it calls.
 
 ```go
-//llgo:memory(args: readwrite)
 //llgo:param(dst) access(write)
 //llgo:param(src) access(read)
 func CopyOne(dst, src *int) {
@@ -191,15 +154,15 @@ func CopyOne(dst, src *int) {
 }
 ```
 
-The function may read through src and write through dst; its memory attribute excludes global and other-memory accesses. Overlap remains permitted. `access(read)` alone would allow the function to write through other parameters or to globals. Conversely, `memory(read)` would prohibit writes even with `param(dst) access(write)`: the latter grants no exception to the function-wide restriction.
+`CopyOne` may read through src and write through dst, and nothing else: `access(read)` alone would still permit writes through other parameters or to globals, and `access(write)` alone would still permit reads through other parameters.
 
-The `noalias` rule follows [LLVM's pointer-parameter semantics](https://releases.llvm.org/22.1.0/docs/LangRef.html#parameter-attributes). For `param(p) noalias`, independent accesses through another parameter or a global violate the promise when they access modified memory also accessed through p. The rule concerns accessed memory, rather than pointer-address inequality alone, and lasts for this call. Nullability and saving the pointer are described separately by `nonnull` and `capture`.
+The `noalias` rule follows [LLVM's pointer-parameter semantics](https://releases.llvm.org/22.1.0/docs/LangRef.html#parameter-attributes). For `param(p) noalias`, independent accesses through another parameter or a global violate the promise when they access modified memory also accessed through p. The rule concerns accessed memory, rather than pointer-address inequality alone, and lasts for this call. Nullability is described separately by `nonnull`.
 
 ## Validity and combinations
 
 Value and behavior attributes are programmer promises. LLGo checks syntax, types and known conflicts; it relies on the author for properties of an arbitrary implementation. Incorrect promises can cause incorrect optimization. The annotations themselves generate no runtime checks.
 
-Attributes compose according to their individual meanings. In particular, `range` and `nonnegative` apply their intersection, which must be nonempty. `access` restricts reads/writes, `capture` restricts saving a pointer, and `noalias` restricts independent accesses to modified memory. These are separate guarantees. A function that permits overlapping copies must retain valid overlapping calls.
+Attributes compose according to their individual meanings. In particular, `range` and `nonnegative` apply their intersection, which must be nonempty. `access` restricts reads/writes and `noalias` restricts independent accesses to modified memory; these are separate guarantees. A function that permits overlapping copies must retain valid overlapping calls.
 
 ## ABI implementation
 
@@ -215,21 +178,6 @@ An ABI can pass values directly, pack or split them into registers, or pass an a
 | `cold` | LLVM cold. | Preserve the hint independently of value representation. |
 | `cdecl` / `stdcall` | Select the declared calling convention. | Apply its argument and result rules consistently to definitions and all calls. |
 
-Memory-related qualifiers require the following adjustments:
-
-| Attribute | LLVM implementation | ABI adjustments |
-| --- | --- | --- |
-| `memory` | Corresponding LLVM memory attribute. | Include indirect argument reads and sret writes. Allow corresponding other-memory accesses when pointers inside an aggregate cannot be classified as LLVM argument memory. |
-
-For a source `memory(none)` function, ABI copies alone may require:
-
-| ABI operation | LLVM memory attribute |
-| --- | --- |
-| Direct values or register packing | `memory(none)` |
-| Read an indirect argument copy | `memory(argmem: read)` |
-| Write result storage | `memory(argmem: write)` |
-| Both | `memory(argmem: readwrite)` |
-
 ### Parameter and result attributes
 
 | Attribute | Direct matching LLVM value | Packing, splitting or indirect passing |
@@ -237,18 +185,10 @@ For a source `memory(none)` function, ABI copies alone may require:
 | `nonnull` | LLVM nonnull and a non-null assumption. | Recover the selected Go pointer and apply the non-null condition to that value. |
 | `range` / `nonnegative` | LLVM range and the corresponding integer condition. | Recover the selected integer at its Go width and apply the condition to it. |
 | `sameas` | LLVM returned when suitable; result uses can reuse the entry input value. | Reads of the selected Go result can reuse the entry input value after the call; other results retain their actual values. |
+| `access` | LLVM parameter readnone/readonly/writeonly; readwrite is unrestricted. | Preserve the restriction on the corresponding pointer parameter. |
+| `noalias` | LLVM parameter noalias. | Preserve it on the corresponding pointer parameter when other arguments or results change. |
 
 Parameter value assumptions belong at entry; result assumptions belong on the normal return path. `sameas` uses the entry input value even if memory supplying that value changes during the call.
-
-Pointer parameter attributes require the following adjustments:
-
-| Attribute | LLVM implementation | ABI adjustments |
-| --- | --- | --- |
-| `noalias` | LLVM parameter noalias. | Preserve it on the corresponding pointer parameter when other arguments or results change. |
-| `access` | LLVM parameter readnone/readonly/writeonly; readwrite is unrestricted. | Preserve the restriction on the corresponding pointer parameter. |
-| `capture(none)` | LLVM captures(none). | Preserve it on the corresponding pointer parameter. |
-| `capture(results)` | LLVM return-only capture. | Allow capture through memory when sret implements the source return. |
-| `capture(any)` | Unrestricted capture. | Retain unrestricted capture. |
 
 A pointer's attributes describe that pointer, including when it is stored inside ABI transfer storage. The transfer-storage address represents a different value. Where an ABI representation prevents LLVM from expressing a restriction precisely, use weaker LLVM restrictions and retain correct program behavior.
 
@@ -273,7 +213,7 @@ Acceptance requires:
 1. Syntax, type and conflict checks for the supported declaration and attribute combinations.
 2. Consistent behavior across definitions, imports, methods, generic instances, linkname declarations and cached builds.
 3. Correct optimization across direct, packed, split and indirect arguments/results, including multiple Go results.
-4. Preservation of nil-triggered panic, results after defer, valid overlapping copies and reads separated by relevant writes.
+4. Preservation of nil-triggered panic, results after defer, and reads separated by relevant writes.
 5. `noalias` optimization on valid calls, acceptance of shared reads of unmodified memory, and correct parameter mapping after ABI conversion.
 6. Calling-convention agreement across definitions, direct/indirect calls and callbacks, with coverage of the target matrix and existing native bindings.
 7. Runtime tests in the applicable GC modes and native interoperability tests on the relevant platforms, together with target-specific IR and assembly checks.
