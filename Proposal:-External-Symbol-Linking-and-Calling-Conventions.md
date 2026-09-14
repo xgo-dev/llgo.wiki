@@ -8,8 +8,8 @@ This proposal aims to:
 
 - Specify the standard behavior of `//go:linkname` that LLGo preserves.
 - Specify the `C` and `stdcall` pseudo package paths: what target-symbol form each produces, and how each simultaneously implies a calling convention and a mangling scheme.
-- Specify `//llgo:link` as accepting every `//go:linkname` form, plus a method-linking form that binds a global function symbol to a method declaration, remapping the receiver to an explicit parameter.
-- Define why and when a linked declaration still carries a Go function body, and confirm that such a body carries no semantic weight for LLGo.
+- Specify `//llgo:link` as accepting `//go:linkname`'s pull form only, plus a method-linking form that binds a global function symbol to a method declaration, remapping the receiver to an explicit parameter.
+- Define why every `//llgo:link` declaration still carries a Go function body, and confirm that such a body carries no semantic weight for LLGo.
 - Establish that a linkname/link-implied convention and an explicit `//llgo:cdecl`/`//llgo:stdcall` attribute are never both present on one declaration, and that they must agree wherever both are observable (e.g., through a named function type).
 
 ## `//go:linkname`
@@ -36,12 +36,15 @@ Because the convention is already implied by `C.`/`stdcall.`, a `//go:linkname` 
 
 ## `//llgo:link`
 
-`//llgo:link` accepts every form that `//go:linkname` accepts — pull and push, plain Go package-path targets, and the `C.`/`stdcall.` pseudo package paths with their implied convention and mangling — written as a single `//llgo:` line rather than a two-token compiler directive:
+`//llgo:link` supports only the **pull form** of `//go:linkname`: a declaration is implemented by another symbol. It does not support the push form — `//llgo:link` cannot be used to expose a declaration's own compiled symbol under an additional name. Within the pull form, it accepts plain Go package-path targets and the `C.`/`stdcall.` pseudo package paths with their implied convention and mangling, written as a single `//llgo:` line rather than a two-token compiler directive:
 
 ```go
 //llgo:link Fatal C.abort
-func Fatal()
+func Fatal() {
+}
 ```
+
+Unlike `//go:linkname`'s pull form, the declaration must still carry an explicit (if empty) function body — see "The declared body is not used" below.
 
 `//llgo:link` additionally allows `localname` to be a method selector, `(*T).Method` or `T.Method`, linking a plain global function symbol to a method:
 
@@ -62,7 +65,9 @@ Linking a method this way maps the method's receiver to the target function's le
 
 ### The declared body is not used
 
-The Go function body written on a `//llgo:link` declaration — `return nil` in the example above — has no effect on the compiled program. It exists only so that the standard Go toolchain, which does not recognize `//llgo:link` as license to omit a body, accepts the declaration; `//go:linkname`'s pull form is special-cased by the standard compiler (given an `unsafe` import) to permit a missing body, but `//llgo:link` is an LLGo-only directive with no such standard-compiler recognition. LLGo itself ignores the written body entirely and generates the method's implementation as a direct binding to the target symbol, under the receiver-to-parameter mapping above. Any body is accepted for this purpose; it need only be syntactically valid and type-correct enough for `go build`/`go vet` and similar tools to accept the file.
+Every `//llgo:link` declaration — a plain function like `Fatal` above or a method like `(*File).Dup` — must carry an ordinary Go function body, even if that body is empty (`{}`) or a placeholder (`return nil`). The standard Go toolchain does not recognize `//llgo:link`; it treats the line as an ordinary comment. `//go:linkname`'s pull form is special-cased by the standard compiler (given an `unsafe` import) to permit a missing body, but with no such directive in view, a bodyless `func Fatal()` or `func (this *File) Dup(...) *File` would simply be an ordinary declaration with a missing function body, which the standard compiler rejects. The body is therefore required purely so that `go build`, `go vet`, and similar tools accept the file.
+
+The body's content carries no semantic weight for LLGo: LLGo ignores it entirely and generates the declaration's real implementation as a direct binding to the target symbol (with the receiver-to-parameter mapping described above, for a method). Any body is acceptable for this purpose, as long as it is syntactically valid and type-correct.
 
 ## Interaction with function attributes and function types
 
@@ -111,9 +116,9 @@ An ABI can pass values directly, pack or split them into registers, or pass an a
 
 1. `//go:linkname` is accepted with upstream-compatible pull and push semantics.
 2. `C.<symbol>` and `stdcall.<symbol>` are recognized in the `importpath.name` position of `//go:linkname` (and the target position of `//llgo:link`), each implying both a calling convention and its corresponding symbol-mangling behavior; other `importpath.name` values imply neither.
-3. `//llgo:link localname target` is accepted on bodyless *and* bodied function/method declarations, with `localname` accepting a plain identifier or a `(*T).Method` / `T.Method` method selector.
+3. `//llgo:link localname target` is accepted only in pull form (rejected if used to attempt a push-form export), and requires a function body — even an empty one — on both plain function and method declarations; `localname` accepts a plain identifier or a `(*T).Method` / `T.Method` method selector.
 4. Method-linking `//llgo:link` correctly maps the receiver to the target function's leading parameter and the remaining parameters/results positionally, with signature-compatibility checks between the receiver type and that leading parameter.
-5. A Go function body present on a `//llgo:link` declaration (including a method-linking one) is accepted syntactically for standard-toolchain compatibility but has no effect on LLGo's generated implementation.
+5. The Go function body required on every `//llgo:link` declaration (including a method-linking one) is validated only for standard-toolchain (`go build`/`go vet`) compatibility and has no effect on LLGo's generated implementation.
 6. A linkname/link declaration combined with an explicit `//llgo:cdecl`/`//llgo:stdcall` annotation on the same declaration is rejected.
 7. Conflicts between an implied convention/mangling and any other declaration of the same symbol (explicit attribute, named function type, or another linkname/link declaration) are diagnosed at the source annotation.
 8. Calling-convention agreement across definitions, direct/indirect calls, callbacks, and linkname/link-bound symbols, with coverage of the target matrix (Windows/386, Windows/amd64, Windows/arm64, other LLGo-supported C ABI targets) and existing native bindings.
