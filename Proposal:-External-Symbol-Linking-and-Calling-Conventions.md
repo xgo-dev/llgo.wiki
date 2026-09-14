@@ -17,9 +17,32 @@ This proposal aims to:
 `//go:linkname localname [importpath.name]` is the standard Go compiler directive. LLGo accepts it with its existing semantics:
 
 - **Pull form** — a declaration with no body, with `importpath.name` given: the declaration is implemented by that other symbol.
+
+  ```go
+  package clock
+
+  import _ "unsafe" // required for go:linkname
+
+  //go:linkname nanotime runtime.nanotime
+  func nanotime() int64
+  ```
+
+  Here `clock.nanotime` has no body of its own; calls to it are calls to the runtime's private `nanotime`.
+
 - **Push form** — a declaration with a body, with only `localname` given (or with `importpath.name` naming itself): the declaration's own compiled symbol is additionally exposed under `localname` for others to link against.
 
-`importpath.name` ordinarily names a real Go package path and an identifier within it. LLGo reserves two additional, non-package values for this position: `C` and `stdcall`.
+  ```go
+  package sync2
+
+  //go:linkname fastrand
+  func fastrand() uint32 {
+      return xorshift(&state)
+  }
+  ```
+
+  Here `sync2.fastrand`'s real implementation is compiled normally, and other packages may reach it via `//go:linkname fastrand sync2.fastrand` in their own pull-form declarations.
+
+`importpath.name` ordinarily names a real Go package path and an identifier within it, as in both examples above. LLGo reserves two additional, non-package values for this position: `C` and `stdcall`.
 
 ## The `C` and `stdcall` pseudo package paths
 
@@ -32,7 +55,41 @@ This proposal aims to:
 
 These two aspects — convention and mangling — always travel together: choosing `C.` or `stdcall.` is a single decision about how the target native toolchain named and will call the symbol, not two independent choices. Any other `importpath.name` value (a real Go package path) implies neither a calling convention nor a mangling scheme; it is resolved as an ordinary Go symbol reference and carries no calling-convention information.
 
-Because the convention is already implied by `C.`/`stdcall.`, a `//go:linkname` declaration using either form does **not** also carry an explicit `//llgo:cdecl` or `//llgo:stdcall` annotation — the two mechanisms are never layered on the same declaration. Where the declaration is later used as a value of a named native function type, or is called through a `cdecl`/`stdcall`-annotated function type, the named type's declared convention must match the convention implied by `C.`/`stdcall.`; a mismatch is a conflicting-declaration error.
+For example:
+
+```go
+package libc
+
+import _ "unsafe"
+
+//go:linkname Malloc C.malloc
+func Malloc(size uintptr) unsafe.Pointer
+
+//go:linkname Free C.free
+func Free(p unsafe.Pointer)
+```
+
+`Malloc` and `Free` are both `cdecl` and link directly against the C library's `malloc`/`free` symbols, unmangled. On Windows, the same pattern with `stdcall` instead reaches a decorated symbol:
+
+```go
+package winapi
+
+import _ "unsafe"
+
+//go:linkname GetTickCount stdcall.GetTickCount
+func GetTickCount() uint32
+```
+
+On Windows/386, `GetTickCount` is called using x86 stdcall (callee cleans the stack), and the linker looks for the stdcall-decorated form of the symbol (e.g. `_GetTickCount@0`) rather than the bare name `GetTickCount`.
+
+Because the convention is already implied by `C.`/`stdcall.`, a `//go:linkname` declaration using either form does **not** also carry an explicit `//llgo:cdecl` or `//llgo:stdcall` annotation — the two mechanisms are never layered on the same declaration. Where the declaration is later used as a value of a named native function type, or is called through a `cdecl`/`stdcall`-annotated function type, the named type's declared convention must match the convention implied by `C.`/`stdcall.`; a mismatch is a conflicting-declaration error. For instance, the following is rejected, because `Malloc` above is implicitly `cdecl` while `winapi.WindowProc` is declared `stdcall`:
+
+```go
+//llgo:stdcall
+type WindowProc func(hwnd uintptr, message uint32, wparam, lparam uintptr) uintptr
+
+var _ winapi.WindowProc = libc.Malloc // error: conflicting calling convention (cdecl vs stdcall)
+```
 
 ## `//llgo:link`
 
@@ -41,6 +98,15 @@ Because the convention is already implied by `C.`/`stdcall.`, a `//go:linkname` 
 ```go
 //llgo:link Fatal C.abort
 func Fatal() {
+}
+```
+
+A more typical binding takes arguments and a result, still with an empty (or placeholder) body purely to satisfy the standard toolchain:
+
+```go
+//llgo:link Strlen C.strlen
+func Strlen(s *byte) uintptr {
+    return 0
 }
 ```
 
@@ -63,6 +129,17 @@ func file_dup(src *File, flags c.Int) *File
 
 Linking a method this way maps the method's receiver to the target function's leading parameter: `(this *File)` corresponds to `src *File`, and the remaining method parameters and results correspond positionally to the target's remaining parameters and results. This mapping follows the same rule Go itself uses when a method is viewed as a function with an explicit receiver parameter — `//llgo:link` simply lets that function be a global symbol instead of another Go method.
 
+A second example, binding a no-argument method to a C symbol that also takes the receiver as its only parameter:
+
+```go
+//llgo:link (*File).Close C.file_close
+func (this *File) Close() c.Int {
+    return 0
+}
+```
+
+with native prototype `func file_close(f *File) c.Int`.
+
 ### The declared body is not used
 
 Every `//llgo:link` declaration — a plain function like `Fatal` above or a method like `(*File).Dup` — must carry an ordinary Go function body, even if that body is empty (`{}`) or a placeholder (`return nil`). The standard Go toolchain does not recognize `//llgo:link`; it treats the line as an ordinary comment. `//go:linkname`'s pull form is special-cased by the standard compiler (given an `unsafe` import) to permit a missing body, but with no such directive in view, a bodyless `func Fatal()` or `func (this *File) Dup(...) *File` would simply be an ordinary declaration with a missing function body, which the standard compiler rejects. The body is therefore required purely so that `go build`, `go vet`, and similar tools accept the file.
@@ -74,7 +151,18 @@ The body's content carries no semantic weight for LLGo: LLGo ignores it entirely
 A linked declaration — via `//go:linkname` or `//llgo:link` — is otherwise an ordinary function or method declaration for the rest of the attribute system:
 
 - Function attributes such as `noreturn` and `cold`, and parameter/result attributes such as `nonnull` or `range`, may be written on a linked declaration and carry their usual meaning, numbered according to the declaration's own Go signature (for a method-linking `//llgo:link`, that means the method's own parameter list, not the target function's parameter list — the receiver-to-parameter remapping is internal to the linkage, not visible to attribute indexing).
-- If the declaration's signature includes a function-typed parameter or result, that function type's own calling convention must agree with the convention implied by `C.`/`stdcall.`, where present.
+- If the declaration's signature includes a function-typed parameter or result, that function type's own calling convention must agree with the convention implied by `C.`/`stdcall.`, where present. For example:
+
+  ```go
+  //llgo:cdecl
+  type CompareFunc func(a, b unsafe.Pointer) c.Int
+
+  //llgo:link Qsort C.qsort
+  func Qsort(base unsafe.Pointer, nmemb, size uintptr, compar CompareFunc) {
+  }
+  ```
+
+  Here `Qsort` is implicitly `cdecl` (from `C.qsort`), and its `compar` parameter's type, `CompareFunc`, is independently declared `cdecl` — the two must agree, and do. Had `CompareFunc` instead been declared `//llgo:stdcall`, this would be a conflicting-declaration error, since a C library's `qsort` calls its comparator using the C convention, not stdcall.
 - A mismatch between an implied convention and any other declaration of the same symbol — an explicit attribute, a named function type it is assigned to, or another linkname/link declaration of the same target — is reported as a conflicting-declaration error at the source annotation.
 
 ## Calling convention reference (`cdecl` / `stdcall`)
