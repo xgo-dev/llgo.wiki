@@ -1,13 +1,13 @@
-Introduce `//llgo:` source annotations to describe function properties, parameter and result guarantees, and native calling conventions in Go source code. Ordinary packages and the LLGo runtime use the same mechanism. Attributes describe the Go declaration consistently across targets, regardless of how the ABI passes arguments or returns results.
+Introduce `//llgo:` source annotations to describe function properties and parameter and result guarantees in Go source code. Ordinary packages and the LLGo runtime use the same mechanism. Attributes describe the Go declaration consistently across targets, regardless of how the ABI passes arguments or returns results.
 
 ## Background and goals
 
-The runtime work in [#2510](https://github.com/xgo-dev/llgo/pull/2510) identified properties that implementations already guarantee but that callers cannot always use for optimization — a checked pointer being non-nil on normal return, a copy helper returning its destination, map lengths being nonnegative. Placing this information next to a declaration makes it available to ordinary packages and to callers compiled separately, and gives native function declarations and function types a direct way to specify their calling convention.
+The runtime work in [#2510](https://github.com/xgo-dev/llgo/pull/2510) identified properties that implementations already guarantee but that callers cannot always use for optimization — a checked pointer being non-nil on normal return, a copy helper returning its destination, map lengths being nonnegative. Placing this information next to a declaration makes it available to ordinary packages and to callers compiled separately.
 
 This proposal aims to:
 
 - Provide attributes with explicit meanings, applicable types and validation rules.
-- Use one `//llgo:` syntax for function properties and calling conventions.
+- Use one `//llgo:` syntax for function properties.
 - Preserve attribute meanings across ABI conversion, imports, generic instantiation and cached builds.
 - Express runtime properties through the same source annotations available to ordinary packages.
 
@@ -15,7 +15,7 @@ Attributes apply to named function and method declarations, including external d
 
 ## Function attributes
 
-These attributes take no selector — they describe the call as a whole, not a specific parameter or result. Each attribute below is independent and is written on its own `//llgo:` line; a declaration may combine several of them (`cdecl` and `stdcall` are the one pair that's mutually exclusive, since a declaration selects exactly one calling convention).
+These attributes take no selector — they describe the call as a whole, not a specific parameter or result. Each attribute below is independent and is written on its own `//llgo:` line; a declaration may combine several of them.
 
 ### Noreturn
 
@@ -40,56 +40,6 @@ func logRareEvent(err error) {
     ...
 }
 ```
-
-### Calling convention
-
-`cdecl` and `stdcall` take no arguments and apply to a function declaration or a named function *type* as a whole, selecting the ABI used for arguments, results, and stack cleanup.
-
-```go
-//llgo:cdecl
-type Compare func(a, b *int32) int32
-
-//llgo:stdcall
-type WindowProc func(hwnd uintptr, message uint32, wparam, lparam uintptr) uintptr
-```
-
-The convention also governs any function-typed parameter or result of a `cdecl`/`stdcall` declaration, not just the declaration's own call sequence. For example:
-
-```go
-//llgo:cdecl
-func Sort(arr []string, cmp func(a, b string) int) {
-    ...
-}
-```
-
-Here `cdecl` means both that `Sort` itself is called using the C calling convention, and that `cmp` is an ordinary C callback — a plain function pointer that cannot capture Go closure state — rather than a Go closure value.
-
-> **Note:** `//go:linkname` (and the analogous `//llgo:link`) already implies a calling convention through the linked symbol's name — `C.native_compare` implies `cdecl`, and a name of the form `stdcall.<symbol>` implies `stdcall`. Because the convention is already implied there, a `//go:linkname`/`//llgo:link` declaration does not also carry an explicit `//llgo:cdecl` / `//llgo:stdcall` annotation. The details of that implicit-convention mechanism are left to a separate, forthcoming proposal on `//go:linkname` and `//llgo:link`.
-
-A function declaration or named function type selects one convention. On a named function type, the annotation specifies the convention used by calls through that type.
-
-| Attribute | Applicable object | Meaning |
-| --- | --- | --- |
-| `cdecl` | Function declaration / named function type | Use the target platform's native C calling convention. |
-| `stdcall` | Function declaration / named function type | Use the Windows calling convention shown in the target table below. |
-
-Native definitions use concrete, fixed-arity signatures supported by the selected ABI. C variadic binding support remains available through `cdecl`; `stdcall` requires a fixed-arity signature.
-
-`cdecl` selects the target's native C ABI, including argument and result representation.
-
-| Target | `cdecl` | `stdcall` |
-| --- | --- | --- |
-| Windows/386 | Native C ABI; caller cleans up stack arguments. | x86 stdcall; callee cleans up stack arguments. |
-| Windows/amd64 and Windows/arm64 | Platform native C ABI. | The same platform native C ABI. |
-| Other targets supported by LLGo's C ABI | Target native C ABI. | Report an unsupported-target error. |
-
-These Windows rules follow the platform's [cdecl](https://learn.microsoft.com/en-us/cpp/cpp/cdecl?view=msvc-170) and [stdcall](https://learn.microsoft.com/en-us/cpp/cpp/stdcall?view=msvc-170) conventions.
-
-Definitions, declarations, direct calls, indirect calls and callbacks must agree on the calling convention. A named native function type carries that convention across package boundaries and into calls through a function pointer.
-
-Native function types represent function pointers. Supported conversions and callback adaptation preserve the selected ABI. Conversions that require an unsupported way to carry captured Go state are diagnosed.
-
-Symbol visibility and names continue to be determined by export and linkname declarations. Calling-convention attributes must agree with those declarations, including `C.` and `stdcall.` linkname conventions. Other attributes retain their meanings and source parameter/result numbering under either convention.
 
 ## Parameter and result attributes
 
@@ -172,7 +122,6 @@ An ABI can pass values directly, pack or split them into registers, or pass an a
 | --- | --- | --- |
 | `noreturn` | LLVM noreturn. | Preserve it on the generated function that never returns normally. |
 | `cold` | LLVM cold. | Preserve the hint independently of value representation. |
-| `cdecl` / `stdcall` | Select the declared calling convention. | Apply its argument and result rules consistently to definitions and all calls. |
 
 ### Parameter and result attributes
 
@@ -196,9 +145,7 @@ The compiler reports invalid attributes, selectors, types, arguments, bounds and
 
 Definitions and imported declarations share applicable attributes. Known declarations of the same function, including those connected by `go:linkname`, must agree. Generic attributes are validated against concrete types. Cached builds must reflect annotation changes.
 
-A call may use a known callee's value and behavior guarantees. Calls through a named native function type use that type's calling convention.
-
-Existing `llgo:type C` and `llgo:type stdcall` function-type annotations remain compatible with `llgo:cdecl` and `llgo:stdcall`. Non-function uses of `llgo:type C` retain their C representation meaning. Existing Go directives, export declarations and linkname behavior remain compatible.
+A call may use a known callee's value and behavior guarantees. Existing Go directives, export declarations and linkname behavior remain compatible.
 
 ## Implementation and acceptance
 
@@ -211,5 +158,4 @@ Acceptance requires:
 3. Correct optimization across direct, packed, split and indirect arguments/results, including multiple Go results.
 4. Preservation of nil-triggered panic, results after defer, and reads separated by relevant writes.
 5. `noalias` optimization on valid calls, acceptance of shared reads of unmodified memory, and correct parameter mapping after ABI conversion.
-6. Calling-convention agreement across definitions, direct/indirect calls and callbacks, with coverage of the target matrix and existing native bindings.
-7. Runtime tests in the applicable GC modes and native interoperability tests on the relevant platforms, together with target-specific IR and assembly checks.
+6. Runtime tests in the applicable GC modes and native interoperability tests on the relevant platforms, together with target-specific IR and assembly checks.
