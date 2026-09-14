@@ -2,9 +2,7 @@ Introduce `//llgo:` source annotations to describe function properties, paramete
 
 ## Background and goals
 
-The runtime work in [#2510](https://github.com/xgo-dev/llgo/pull/2510) identified properties that implementations already guarantee but that callers cannot always use for optimization. Examples include a checked pointer being non-nil on normal return, a copy helper returning its destination, and map lengths being nonnegative.
-
-Placing this information next to a declaration makes it available to ordinary packages and to callers compiled separately. A common annotation syntax also gives native function declarations and function types a direct way to specify their calling convention.
+The runtime work in [#2510](https://github.com/xgo-dev/llgo/pull/2510) identified properties that implementations already guarantee but that callers cannot always use for optimization — a checked pointer being non-nil on normal return, a copy helper returning its destination, map lengths being nonnegative. Placing this information next to a declaration makes it available to ordinary packages and to callers compiled separately, and gives native function declarations and function types a direct way to specify their calling convention.
 
 This proposal aims to:
 
@@ -14,8 +12,6 @@ This proposal aims to:
 - Express runtime properties through the same source annotations available to ordinary packages.
 
 Attributes apply to named function and method declarations, including external declarations, and split into two groups: **function attributes**, written with no selector, and **parameter and result attributes**, written with a `param`, `result`, or `receiver` selector.
-
-To keep this initial proposal focused, it covers a deliberately small set of attributes. `memory` (a function attribute restricting whole-call memory access) and `capture` (a pointer-parameter attribute restricting where a pointer may be saved) are left for a later proposal.
 
 ## Function attributes
 
