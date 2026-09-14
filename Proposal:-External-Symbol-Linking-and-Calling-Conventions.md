@@ -131,16 +131,16 @@ Every `//llgo:link` declaration — a plain function like `Fatal` above or a met
 
 The body's content carries no semantic weight for LLGo: LLGo ignores it entirely and generates the declaration's real implementation as a direct binding to the target symbol (with the receiver-to-parameter mapping described above, for a method). Any body is acceptable for this purpose, as long as it is syntactically valid and type-correct.
 
-## Calling convention reference (`cdecl` / `stdcall`)
+## Calling convention
 
-For declarations that state their convention directly, rather than through `C.`/`stdcall.`, `cdecl` and `stdcall` are function attributes, written with no selector, applying to a function declaration or a named function type as a whole:
+`cdecl` and `stdcall` are function attributes, written with no selector, applying to a function declaration or a named function type as a whole. A declaration or named function type states its convention either directly, with an explicit `//llgo:cdecl` / `//llgo:stdcall` annotation, or implicitly, through a `//go:linkname` / `//llgo:link` target using the `C.`/`stdcall.` pseudo package paths described above. Every declaration and every named function type has exactly one calling convention, from exactly one of these two sources — never both.
 
 | Attribute | Applicable object | Meaning |
 | --- | --- | --- |
 | `cdecl` | Function declaration / named function type | Use the target platform's native C calling convention. |
 | `stdcall` | Function declaration / named function type | Use the Windows calling convention shown in the table below. |
 
-`cdecl` and `stdcall` are mutually exclusive on a single declaration. Native definitions use concrete, fixed-arity signatures supported by the selected ABI; C variadic binding support remains available through `cdecl`, and `stdcall` requires a fixed-arity signature.
+`cdecl` and `stdcall` are mutually exclusive on a single declaration, since a declaration selects exactly one calling convention. Native definitions use concrete, fixed-arity signatures supported by the selected ABI; C variadic binding support remains available through `cdecl`, and `stdcall` requires a fixed-arity signature.
 
 | Target | `cdecl` | `stdcall` |
 | --- | --- | --- |
@@ -148,15 +148,67 @@ For declarations that state their convention directly, rather than through `C.`/
 | Windows/amd64 and Windows/arm64 | Platform native C ABI. | The same platform native C ABI. |
 | Other targets supported by LLGo's C ABI | Target native C ABI. | Report an unsupported-target error. |
 
-These Windows rules follow the platform's [cdecl](https://learn.microsoft.com/en-us/cpp/cpp/cdecl?view=msvc-170) and [stdcall](https://learn.microsoft.com/en-us/cpp/cpp/stdcall?view=msvc-170) conventions. This table applies identically whether the convention comes from an explicit attribute or is implied by `C.`/`stdcall.` — the two are different sources for the same piece of information, never combined on one declaration.
+These Windows rules follow the platform's [cdecl](https://learn.microsoft.com/en-us/cpp/cpp/cdecl?view=msvc-170) and [stdcall](https://learn.microsoft.com/en-us/cpp/cpp/stdcall?view=msvc-170) conventions.
 
-## Validation and compatibility
+### Function-typed parameters and results
 
-Definitions, declarations, direct calls, indirect calls, and callbacks must agree on the calling convention, regardless of whether it was stated explicitly or implied by `C.`/`stdcall.`. Symbol visibility and names continue to be determined by export and linkname/link declarations; calling-convention attributes must agree with those declarations.
+A declaration's convention also governs any function-typed parameter or result it has, not just its own call sequence:
 
-Known declarations of the same function, including those connected by `//go:linkname` or `//llgo:link`, must agree: on signature (accounting for the receiver-to-parameter remapping in a method-linking `//llgo:link`), on visibility, and on calling convention and mangling (explicit or implied). For a method-linking `//llgo:link`, the target function's leading parameter type must be compatible with the method's receiver type.
+```go
+//llgo:cdecl
+func Sort(arr []string, cmp func(a, b string) int) {
+    ...
+}
+```
 
-Existing `llgo:type C` and `llgo:type stdcall` function-type annotations remain compatible with `llgo:cdecl` and `llgo:stdcall`; non-function uses of `llgo:type C` retain their C representation meaning. Existing Go directives, export declarations, and `//go:linkname` behavior outside of LLGo's extensions remain compatible. Generic attributes are validated against concrete types, and cached builds must reflect changes to linkname/link targets or convention annotations.
+Here `cdecl` means both that `Sort` itself is called using the C calling convention, and that `cmp` is an ordinary C callback — a plain function pointer that cannot capture Go closure state — rather than a Go closure value.
+
+The same rule applies when the convention is implied by a linked symbol's name rather than stated directly:
+
+```go
+//llgo:cdecl
+type CompareFunc func(a, b unsafe.Pointer) c.Int
+
+//llgo:link Qsort C.qsort
+func Qsort(base unsafe.Pointer, nmemb, size uintptr, compar CompareFunc) {
+}
+```
+
+`Qsort` is implicitly `cdecl` (from `C.qsort`), and its `compar` parameter's type, `CompareFunc`, is independently declared `cdecl` — the two must agree, and do. Had `CompareFunc` instead been declared `//llgo:stdcall`, this would be rejected as a conflicting-declaration error, since a C library's `qsort` always calls its comparator using the C convention.
+
+Native function types represent function pointers. Supported conversions and callback adaptation preserve the selected ABI; conversions that would require an unsupported way to carry captured Go state are diagnosed. For example, converting a Go closure that captures local state into a `cdecl`-typed function value is rejected, because a `cdecl` function pointer has no room to carry captured state:
+
+```go
+count := 0
+var cb CompareFunc = func(a, b unsafe.Pointer) c.Int {
+    count++ // error: closure captures Go state; CompareFunc (cdecl) cannot represent it
+    return 0
+}
+```
+
+### Convention agreement
+
+Definitions, declarations, direct calls, indirect calls, and callbacks must all agree on the calling convention of the function they refer to, regardless of whether that convention was stated with an explicit `//llgo:cdecl`/`//llgo:stdcall` attribute or implied by a `//go:linkname`/`//llgo:link` target's `C.`/`stdcall.` form. A named native function type carries its convention across package boundaries and into every call made through a function pointer of that type — assigning, converting, or calling through the type never changes or bypasses the convention it was declared with.
+
+Symbol visibility and names continue to be determined by export and linkname/link declarations. Calling-convention attributes must agree with those declarations, including the `C.` and `stdcall.` linkname/link conventions: a declaration cannot claim `cdecl` while linking against a `stdcall.<symbol>` target, and cannot claim `stdcall` while linking against a `C.<symbol>` target.
+
+The compiler diagnoses a conflicting-declaration error, at the source annotation, wherever two observations of the same declaration's or type's convention disagree. This includes, but is not limited to:
+
+- Assigning or converting a function value to a named function type whose declared convention differs from the value's own convention, as with `libc.Malloc` (`cdecl`, via `C.malloc`) and `winapi.WindowProc` (`stdcall`):
+
+  ```go
+  //llgo:stdcall
+  type WindowProc func(hwnd uintptr, message uint32, wparam, lparam uintptr) uintptr
+
+  var _ winapi.WindowProc = libc.Malloc // error: conflicting calling convention (cdecl vs stdcall)
+  ```
+
+- A function-typed parameter or result whose own declared convention differs from the convention of the declaration it appears on, as with a `//llgo:stdcall` `CompareFunc` passed to a `C.qsort` binding above.
+- Two known declarations of the same function — including two `//go:linkname`/`//llgo:link` declarations naming the same underlying symbol — that state or imply different conventions.
+- A closure-to-native-function-pointer conversion that would require carrying captured Go state through a `cdecl`/`stdcall` function pointer, as in the `count`/`CompareFunc` example above.
+- `stdcall` requested for a target outside the Windows column of the table above, reported as an unsupported-target error rather than silently falling back to `cdecl`.
+
+Calling-convention attributes on a generic function's instantiations are validated against the concrete types produced by instantiation, not against the generic declaration in isolation. Cached builds must reflect any change to a calling-convention annotation or to a linkname/link target's implied convention; a stale cache must not retain a previously computed convention after either changes.
 
 ## ABI implementation
 
@@ -166,6 +218,12 @@ Existing `llgo:type C` and `llgo:type stdcall` function-type annotations remain 
 
 An ABI can pass values directly, pack or split them into registers, or pass an argument-copy address, including LLVM byval; results can also be written into caller-provided storage through sret. The selected calling convention determines these rules, applied consistently whether the call target is a direct definition, an indirect call through a function pointer, a callback, or a linked symbol. For a method-linking `//llgo:link`, the receiver is placed in the target's leading parameter position under these same rules. Compiler-added GC and scheduling operations must also be accounted for consistently across all of these; required operations that cannot be reconciled with the convention produce a diagnostic.
 
+## Validation and compatibility
+
+Known declarations of the same function, including those connected by `//go:linkname` or `//llgo:link`, must agree on signature (accounting for the receiver-to-parameter remapping in a method-linking `//llgo:link`) and visibility, in addition to the calling-convention agreement described above. For a method-linking `//llgo:link`, the target function's leading parameter type must be compatible with the method's receiver type.
+
+Existing `llgo:type C` and `llgo:type stdcall` function-type annotations remain compatible with `llgo:cdecl` and `llgo:stdcall`; non-function uses of `llgo:type C` retain their C representation meaning. Existing Go directives, export declarations, and `//go:linkname` behavior outside of LLGo's extensions remain compatible.
+
 ## Acceptance criteria
 
 1. `//go:linkname`'s pull form is accepted with upstream-compatible semantics.
@@ -174,6 +232,6 @@ An ABI can pass values directly, pack or split them into registers, or pass an a
 4. Method-linking `//llgo:link` correctly maps the receiver to the target function's leading parameter and the remaining parameters/results positionally, with signature-compatibility checks between the receiver type and that leading parameter.
 5. The Go function body required on every `//llgo:link` declaration (including a method-linking one) is validated only for standard-toolchain (`go build`/`go vet`) compatibility and has no effect on LLGo's generated implementation.
 6. A linkname/link declaration combined with an explicit `//llgo:cdecl`/`//llgo:stdcall` annotation on the same declaration is rejected.
-7. Conflicts between an implied convention/mangling and any other declaration of the same symbol (explicit attribute, named function type, or another linkname/link declaration) are diagnosed at the source annotation.
+7. Conflicts between a declared or implied calling convention and any other observation of the same declaration's or type's convention — an explicit attribute, a named function type it is assigned to or passed as, another linkname/link declaration of the same target, or a closure-to-native-function-pointer conversion requiring unsupported captured state — are diagnosed at the source annotation, including unsupported-target errors for `stdcall` outside the Windows column of the target matrix.
 8. Calling-convention agreement across definitions, direct/indirect calls, callbacks, and linkname/link-bound symbols, with coverage of the target matrix (Windows/386, Windows/amd64, Windows/arm64, other LLGo-supported C ABI targets) and existing native bindings.
 9. Native interoperability tests on the relevant platforms, together with target-specific IR and assembly checks confirming correct symbol mangling and the selected convention's argument/result and stack-cleanup rules, for explicit attributes, `C.`/`stdcall.` linkname forms, and method-linking `//llgo:link`.
