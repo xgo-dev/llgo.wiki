@@ -14,35 +14,20 @@ This proposal aims to:
 
 ## `//go:linkname`
 
-`//go:linkname localname [importpath.name]` is the standard Go compiler directive. LLGo accepts it with its existing semantics:
+`//go:linkname localname [importpath.name]` is the standard Go compiler directive. LLGo accepts its pull form — a declaration with no body, with `importpath.name` given: the declaration is implemented by that other symbol.
 
-- **Pull form** — a declaration with no body, with `importpath.name` given: the declaration is implemented by that other symbol.
+```go
+package clock
 
-  ```go
-  package clock
+import _ "unsafe" // required for go:linkname
 
-  import _ "unsafe" // required for go:linkname
+//go:linkname nanotime runtime.nanotime
+func nanotime() int64
+```
 
-  //go:linkname nanotime runtime.nanotime
-  func nanotime() int64
-  ```
+Here `clock.nanotime` has no body of its own; calls to it are calls to the runtime's private `nanotime`.
 
-  Here `clock.nanotime` has no body of its own; calls to it are calls to the runtime's private `nanotime`.
-
-- **Push form** — a declaration with a body, with only `localname` given (or with `importpath.name` naming itself): the declaration's own compiled symbol is additionally exposed under `localname` for others to link against.
-
-  ```go
-  package sync2
-
-  //go:linkname fastrand
-  func fastrand() uint32 {
-      return xorshift(&state)
-  }
-  ```
-
-  Here `sync2.fastrand`'s real implementation is compiled normally, and other packages may reach it via `//go:linkname fastrand sync2.fastrand` in their own pull-form declarations.
-
-`importpath.name` ordinarily names a real Go package path and an identifier within it, as in both examples above. LLGo reserves two additional, non-package values for this position: `C` and `stdcall`.
+`importpath.name` ordinarily names a real Go package path and an identifier within it, as in the example above. LLGo reserves two additional, non-package values for this position: `C` and `stdcall`.
 
 ## The `C` and `stdcall` pseudo package paths
 
@@ -146,25 +131,6 @@ Every `//llgo:link` declaration — a plain function like `Fatal` above or a met
 
 The body's content carries no semantic weight for LLGo: LLGo ignores it entirely and generates the declaration's real implementation as a direct binding to the target symbol (with the receiver-to-parameter mapping described above, for a method). Any body is acceptable for this purpose, as long as it is syntactically valid and type-correct.
 
-## Interaction with function attributes and function types
-
-A linked declaration — via `//go:linkname` or `//llgo:link` — is otherwise an ordinary function or method declaration for the rest of the attribute system:
-
-- Function attributes such as `noreturn` and `cold`, and parameter/result attributes such as `nonnull` or `range`, may be written on a linked declaration and carry their usual meaning, numbered according to the declaration's own Go signature (for a method-linking `//llgo:link`, that means the method's own parameter list, not the target function's parameter list — the receiver-to-parameter remapping is internal to the linkage, not visible to attribute indexing).
-- If the declaration's signature includes a function-typed parameter or result, that function type's own calling convention must agree with the convention implied by `C.`/`stdcall.`, where present. For example:
-
-  ```go
-  //llgo:cdecl
-  type CompareFunc func(a, b unsafe.Pointer) c.Int
-
-  //llgo:link Qsort C.qsort
-  func Qsort(base unsafe.Pointer, nmemb, size uintptr, compar CompareFunc) {
-  }
-  ```
-
-  Here `Qsort` is implicitly `cdecl` (from `C.qsort`), and its `compar` parameter's type, `CompareFunc`, is independently declared `cdecl` — the two must agree, and do. Had `CompareFunc` instead been declared `//llgo:stdcall`, this would be a conflicting-declaration error, since a C library's `qsort` calls its comparator using the C convention, not stdcall.
-- A mismatch between an implied convention and any other declaration of the same symbol — an explicit attribute, a named function type it is assigned to, or another linkname/link declaration of the same target — is reported as a conflicting-declaration error at the source annotation.
-
 ## Calling convention reference (`cdecl` / `stdcall`)
 
 For declarations that state their convention directly, rather than through `C.`/`stdcall.`, `cdecl` and `stdcall` are function attributes, written with no selector, applying to a function declaration or a named function type as a whole:
@@ -202,7 +168,7 @@ An ABI can pass values directly, pack or split them into registers, or pass an a
 
 ## Acceptance criteria
 
-1. `//go:linkname` is accepted with upstream-compatible pull and push semantics.
+1. `//go:linkname`'s pull form is accepted with upstream-compatible semantics.
 2. `C.<symbol>` and `stdcall.<symbol>` are recognized in the `importpath.name` position of `//go:linkname` (and the target position of `//llgo:link`), each implying both a calling convention and its corresponding symbol-mangling behavior; other `importpath.name` values imply neither.
 3. `//llgo:link localname target` is accepted only in pull form (rejected if used to attempt a push-form export), and requires a function body — even an empty one — on both plain function and method declarations; `localname` accepts a plain identifier or a `(*T).Method` / `T.Method` method selector.
 4. Method-linking `//llgo:link` correctly maps the receiver to the target function's leading parameter and the remaining parameters/results positionally, with signature-compatibility checks between the receiver type and that leading parameter.
