@@ -1,5 +1,3 @@
-## Design Proposal — Automatic Dependency Resolution via `go get` / `llgo build`
-
 ## 1. Background
 
 LLGo brings native Go interoperability with C/C++ open-source projects. Several pieces already exist to support this:
