@@ -69,8 +69,8 @@ A C/C++ user, however, arrives with a source identifier, not a short name — an
 
 ```
 user/repo proj1
-domain/user/rep proj2
-domain/rep proj3
+domain/user/repo proj2
+domain/repo proj3
 ```
 
 `llar install user/repo` looks up `user/repo` in `llarhub.toc` to find `proj1`, then proceeds into `.index/proj1/` exactly as the short-name path would.
