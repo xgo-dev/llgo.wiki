@@ -1,99 +1,94 @@
-## 1. Background
+## Design Proposal
 
-LLGo brings native Go interoperability with C/C++ open-source projects. Several pieces already exist to support this:
+## 1. Vision
 
-- **llgo** supports referencing a C/C++ function directly from Go, either via `//go:linkname` or `//llgo:link`.
-- **llar** defines a *formula* format, built on top of the XGo Class Framework, that plays a role similar to Conan's hub for C/C++ open-source projects. It supports:
-  - `llar install user/repo` — installs a project hosted on GitHub at `github.com/user/repo`
-  - `llar install domain/repo` or `llar install domain/user/repo` — installs a project hosted elsewhere, at `domain/repo` or `domain/user/repo`
-
-  In each case, `llar install` fetches the project's distribution package (`bin` + `lib` + `include`).
-- **llcppg** analyzes a C/C++ project's `include` headers and generates a corresponding Go package. In most cases the generated Go package is self-contained and does not depend on the original C/C++ headers. The exception is inline functions:
-  - Simple inline functions are translated directly into equivalent Go code.
-  - Complex inline functions are wrapped: llcppg generates a C wrapper under a `_wrap` directory.
-  - For self-consistency, when a `_wrap` directory exists, the Go package should also carry the relevant headers (under `include` or `_wrap/include`; the exact layout is still to be finalized).
-- The **github.com/llarhub** organization and the **llar.io** domain have been registered. The plan is for `github.com/llarhub/proj` and `llar.io/proj` to jointly and uniquely identify a project — i.e., `proj` acts as a short name for a `user/repo`, `domain/repo`, or `domain/user/repo` identifier. `llar install` already supports installing by short name: `llar install proj` is equivalent to `llar install llar.io/proj`.
-
-## 2. Goal
-
-Remove the manual `llar install` step from the developer workflow entirely. A developer should be able to:
+A Go developer using LLGo to depend on a C/C++ open-source project should never have to leave the Go toolchain's mental model. Fetching a dependency should still mean `go get`; building should still mean `llgo build`/`install`/`test`. No separate, manually-invoked step should be required to obtain the native binaries a dependency needs. Concretely, the target experience is:
 
 ```
 go get llar.io/zlib
+llgo build      # or: llgo install / llgo test
 ```
 
-and then simply run:
+That's it — from the developer's point of view, `llar.io/zlib` behaves like any other Go module.
 
-```
-llgo build
-llgo install
-llgo test
-```
+This document proposes how to get there, building on top of the LLGo/LLAR components that already exist.
 
-on code that depends on zlib — with no separate awareness that a native dependency needs to be fetched. This should feel completely native to an existing Go developer's habits: `go get` remains the way dependencies are declared and fetched, and `llgo` remains the way the project is built.
+## 2. Foundations Already in Place
 
-## 3. What Happens When `llgo build`/`install`/`test` Sees a Dependency on `llar.io/zlib`
+Three pieces of infrastructure make this goal reachable:
 
-The workflow splits the two dependency types llar.io/zlib actually represents — a Go package and a native distribution package — and resolves each at the stage where it's needed:
+1. **Native call interop.** `llgo` can already reference a C/C++ function directly from Go, via either `//go:linkname` or `//llgo:link`.
+2. **A native package hub (`llar`).** Built on the XGo Class Framework, `llar` defines a *formula* format that plays a role similar to Conan's hub for C/C++ projects. `llar install` fetches a project's distribution package (`bin` + `lib` + `include`) given an identifier in one of three forms:
+   - `user/repo` — a GitHub-hosted project (`github.com/user/repo`)
+   - `domain/repo` / `domain/user/repo` — a project hosted elsewhere
+   - a **short name** `proj`, resolved via the `github.com/llarhub` organization and the `llar.io` domain: `llar install proj` is equivalent to `llar install llar.io/proj`, and `github.com/llarhub/proj` / `llar.io/proj` jointly and uniquely identify the project.
+3. **Automatic Go binding generation (`llcppg`).** Given a C/C++ project's `include` headers, `llcppg` generates a corresponding Go package. That generated package is normally self-contained — it does not need the original headers at build time — with one exception: inline functions. Simple inline functions are translated directly into Go; complex ones are wrapped by a generated C shim under a `_wrap` directory. Whenever `_wrap` exists, the generated Go package should carry the headers it needs (under `include` or `_wrap/include`; the exact convention is still open) so that the package remains self-consistent without depending on a separately-fetched native distribution.
 
-### Step 1 — `go get llar.io/zlib` resolves and fetches the Go package
+Today, connecting these three pieces still requires a manual step: after `go get`-ing an llcppg-generated package, the developer must separately run `llar install` to obtain the matching native binaries before `llgo build` will succeed. This proposal's job is to eliminate that manual step.
 
-`llar.io/zlib` is a vanity import path. Its physical location is `github.com/llarhub/zlib`, which is where the actual Go package (generated by llcppg) is downloaded from. This step uses ordinary Go module resolution — no llgo- or llar-specific tooling is involved yet. The developer experience here is identical to `go get`-ing any other Go module.
+## 3. Core Idea: Split the Dependency, Resolve Each Half Where It's Needed
 
-### Step 2 — At link time, `llgo` invokes `llar install llar.io/zlib` to resolve the native distribution package
+`llar.io/zlib` is not really one dependency — it's two, layered on top of each other, and each already has a tool that resolves it well:
 
-Once `llgo build`/`install`/`test` reaches the link stage and determines that the build depends on `llar.io/zlib`, it transparently invokes:
+| Layer | What it is | Already resolved by |
+|---|---|---|
+| Go binding package | Pure Go source generated by `llcppg`, physically hosted at `github.com/llarhub/zlib` | `go get`, using ordinary Go module resolution |
+| Native distribution | Platform-specific `bin` + `lib` (+ `include`, not needed here) | `llar install`, using the llar formula hub |
+
+Nothing changes about *how* either layer is resolved. What changes is *when* the second layer is triggered, and by whom: instead of the developer running `llar install` by hand, `llgo` triggers it automatically, at the one point in the build where it is actually needed — link time.
+
+## 4. Proposed Workflow
+
+### 4.1 `go get llar.io/zlib` — unchanged, Go-native
+
+`llar.io/zlib` is a vanity import path whose physical location is `github.com/llarhub/zlib`. `go get` resolves and downloads it exactly as it would any other Go module. No llgo- or llar-specific logic is involved at this stage — this step is deliberately left untouched, since it is already exactly what a Go developer expects.
+
+### 4.2 `llgo build`/`install`/`test` — link-time native resolution
+
+When the build reaches the link stage and llgo determines that the binary depends on `llar.io/zlib`, it transparently runs, on the developer's behalf:
 
 ```
 llar install llar.io/zlib
 ```
 
-on the developer's behalf. Because this happens at link time — rather than at `go get` time — llgo only needs `bin` + `lib` from the distribution package; `include` is not required, since the Go package produced by llcppg is already self-contained (aside from the `_wrap` case described above, which is packaged alongside the Go source itself rather than fetched separately at link time).
+Because this happens at *link* time rather than at `go get` time, and because the Go package produced by `llcppg` is already self-contained, only `bin` + `lib` are needed here — `include` is deliberately skipped. (The `_wrap`-related headers described in §2 are the one exception, and they travel with the Go package itself rather than through this fetch — see §5.4.)
 
-This split keeps each tool doing what it's already good at:
+From the developer's perspective, this entire step is invisible: `llgo build` just works, the first time, without any prior `llar install` invocation.
 
-| Stage | Tool | Resolves | Artifacts fetched |
-|---|---|---|---|
-| Dependency declaration / fetch | `go get` | Go module graph | Go source package (from `github.com/llarhub/zlib`) |
-| Build / link | `llgo` (invoking `llar install`) | Native distribution | `bin` + `lib` (native binaries) |
+## 5. Design Considerations
 
-## 4. Design Considerations
+The overall shape above is straightforward; the substance of the design is in four supporting questions.
 
-### 4.1 Triggering condition
+### 5.1 How does `llgo` know a dependency needs `llar install`?
 
-`llgo` needs a reliable way to detect, from the Go module graph, that a given import corresponds to an llar-backed native dependency (as opposed to an ordinary pure-Go package) so it knows when to invoke `llar install`. Candidate signals include:
+`llgo` needs a reliable signal, derived from the Go module graph, that a given imported package is llar-backed. Two candidate approaches:
 
-- A convention on the vanity path itself (e.g. anything resolving through `llar.io/...`, or more generally through `github.com/llarhub/...`).
-- A marker file or metadata embedded in the generated Go package (e.g. an `llar.formula` reference, or a struct/constant llcppg emits into the package) that names the corresponding llar formula.
+- **Path convention**: treat any import resolving through `llar.io/...` (or `github.com/llarhub/...`) as llar-backed.
+- **In-package marker**: have `llcppg` embed a small piece of metadata in the generated Go package (e.g. a reference to the corresponding llar formula name), which `llgo` reads at build time.
 
-The marker-in-package approach is more robust, since it does not assume every native dependency is hosted under `llarhub`/`llar.io` — a project could in principle publish its own llcppg-generated package elsewhere while still depending on an llar-managed native distribution.
+The marker-based approach is more robust: it doesn't assume every native dependency is published under the `llarhub`/`llar.io` namespace, and it keeps the trigger logic attached to the artifact rather than to a naming convention that could drift.
 
-### 4.2 Where `llar install` places artifacts, and how the linker finds them
+### 5.2 Where do fetched artifacts live, and how does the linker find them?
 
-`llar install` needs a well-defined install location (e.g. a per-project or per-module cache directory, analogous to Go's module cache) so that the subsequent link step can locate `lib` deterministically. This also needs to interact sensibly with:
+`llar install`, when triggered automatically, needs a deterministic, cacheable install location — conceptually similar to the Go module cache — so that:
 
-- Version pinning: the version of the native distribution that `llar install` fetches should be tied to the version of the Go module resolved by `go get`, so that `go.sum`-style reproducibility extends to the native side.
-- Caching and reuse across projects, so that multiple projects depending on `llar.io/zlib` at the same version do not each fetch and store their own copy.
+- the link step can locate `lib` reliably, without ambiguity about which install produced it;
+- the version of the native distribution fetched stays pinned to the version of the Go module resolved by `go get`, extending `go.sum`-style reproducibility to the native side;
+- multiple projects depending on the same `llar.io/zlib` version can share one cached copy rather than each fetching their own.
 
-### 4.3 Failure modes and diagnostics
+### 5.3 How are failures surfaced?
 
-Because `llar install` is now invoked implicitly rather than explicitly, failures (network errors, missing formula, unsupported platform) need to surface clearly at `llgo build`/`install`/`test` time, with enough context that the developer understands a native dependency — not their Go code — is the source of the problem, and knows which formula/version failed to resolve.
+Since `llar install` is now invoked implicitly, its failures (network errors, missing formula, unsupported platform) need to surface through `llgo build`/`install`/`test` with enough context that the developer immediately understands the failure originates from native dependency resolution — not from their Go code — and which formula/version is at fault.
 
-### 4.4 Platform and architecture matrix
+### 5.4 Platform matrix and the `include`/`_wrap` boundary
 
-`bin`/`lib` artifacts are platform- and architecture-specific. The implicit `llar install` step must resolve the correct artifact for the host (or target, in cross-compilation scenarios) platform automatically, without requiring the developer to specify this manually in the common case.
+`bin`/`lib` artifacts are platform- and architecture-specific, so the implicit install must resolve the correct artifact for the host (or cross-compilation target) automatically. This also sharpens the self-consistency question already noted in §2: because link-time `llar install` never fetches `include`, any headers needed by `_wrap`-generated shims *must* ship inside the Go package itself. That requirement should be treated as settled by this proposal, even though the exact directory convention (`include` vs. `_wrap/include`) remains to be finalized separately.
 
-### 4.5 Relationship to `include` and `_wrap`
+## 6. Summary
 
-Since link-time `llar install` skips `include` entirely, the self-consistency question raised in the Background section (whether `_wrap`-related headers should live under `include` or `_wrap/include` in the Go package) becomes more consequential: those headers must ship with the Go package itself, not depend on a native distribution fetch, since by the time `llar install` runs, headers are no longer part of what's fetched.
-
-## 5. Summary
-
-This proposal reduces C/C++ dependency management under LLGo to the two commands Go developers already know:
+This proposal doesn't introduce new machinery — it removes a manual step by giving `llgo` a link-time hook that calls existing `llar install` logic on the developer's behalf, scoped to just the artifacts needed at that stage (`bin` + `lib`, not `include`). Combined with `go get` handling the Go-package layer exactly as it always has, the result is that depending on a C/C++ project through LLGo becomes indistinguishable, from the developer's side, from depending on any ordinary Go module:
 
 ```
-go get llar.io/zlib   # fetches the Go binding package
-llgo build             # transparently resolves the native bin+lib via llar install
+go get llar.io/zlib
+llgo build
 ```
-
-`go get` and Go module resolution are left untouched and continue to own Go-level dependency declaration. `llgo` gains a link-time hook that transparently delegates native artifact resolution to `llar install`, scoped to the minimal `bin` + `lib` artifacts actually needed at that stage. This preserves full compatibility with existing Go tooling and habits while making C/C++ interop through llar/llcppg effectively invisible to the end developer.
